@@ -50,7 +50,7 @@ Pivoted on 2026-08-11 (D-010): it is no longer a private tool for the CEO's own 
 - Status reports use the template in `docs/REPORT_TEMPLATE.md`; write them to `docs/reports/<department>/` so the CEO can copy them to Google Drive.
 - Decisions go in `docs/decisions/DECISION_LOG.md` with their reasoning, and open items in `docs/PENDIENTES.md`. If a decision is the CEO's, do not guess it — ask, and leave the work blocked until it is answered.
 
-## Where things stand (2026-10-14)
-- **Showcase site:** live on Cloudflare Workers. Its MVP checklist is still open on two points: Lighthouse mobile has never been measured, and the privacy and terms pages still have no text from Legal.
-- **Platform:** Phase 2.1 (stages E8–E14) is **built and tested** on branch `work/feedback-usuarios`, 753 checks across 17 suites, **published nowhere**. Fly is suspended.
+## Where things stand (2026-11-26)
+- **Showcase site:** live at `aurahomes.com.mx` (Cloudflare Worker `aura-homes-cancun`) in **coming-soon mode** (D-035): only a «Muy pronto» page is served until plan prices and legal review are ready; `comingSoon.enabled: false` in `data/site.json` brings back the full site. The full site has no listings (all were fictitious, D-034), six bilingual legal pages marked preliminary (no lawyer yet), cookie consent, and build guards against unsupported claims, the foreign `@aurahomes.com` email and listings without `photoRights`. Lighthouse mobile has never been measured.
+- **Platform:** Phase 2.1 (stages E8–E14) is **built and tested**, 831 checks across 17 suites, **published nowhere**. Fly is suspended. A plans/pricing page is in progress, uncommitted.
 - **Current state and next steps:** [`docs/PENDIENTES.md`](docs/PENDIENTES.md).

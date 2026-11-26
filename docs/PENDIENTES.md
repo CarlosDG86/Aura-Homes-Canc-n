@@ -1,6 +1,6 @@
 # Pendientes — prioridades para la próxima sesión
 
-**Actualizado:** 2026-11-23
+**Actualizado:** 2026-11-26
 **Estado general:** desarrollo local. La Fase 2.1 está **construida (E8–E14)** en la rama `work/feedback-usuarios`, sin publicar.
 
 ---
@@ -9,12 +9,12 @@
 
 | | Estado |
 |---|---|
-| Sitio público (Cloudflare Worker `aura-homes-cancun`) | 🟢 Arriba — verificado HTTP 200 el 2026-10-10 |
+| Sitio público (`aurahomes.com.mx`, Worker `aura-homes-cancun`) | 🟡 Arriba en modo **«Próximamente»** (D-035) — verificado el 2026-11-26 |
 | Plataforma (Fly `aura-homes-plataforma`) | 🔴 **No responde** — verificado HTTP 000 el 2026-10-10 |
 | Plataforma en local | 🟢 `http://127.0.0.1:8010`, base de simulación |
 | Respaldos automáticos | ⚫ Cancelados por el CEO |
-| Suite de pruebas | 🟢 753 comprobaciones en 17 suites |
-| Rama de trabajo | `work/feedback-usuarios`, creada desde `main`, **sin publicar** |
+| Suite de pruebas | 🟢 831 comprobaciones en 17 suites |
+| Rama de trabajo | `work/feedback-usuarios`, **igual a `main`** desde el 2026-11-26 (más el trabajo sin guardar de la página de planes) |
 
 > ⚠️ Un `push` a `main` **republica el sitio público**: Cloudflare está conectado al
 > repositorio. Para trabajar sin publicar, usar una rama.
@@ -24,26 +24,22 @@
 
 ---
 
-## 0a. Sitio público: listo en la rama, falta tu decisión (2026-11-23, D-034)
+## 0a. Sitio público: «Próximamente» en aurahomes.com.mx (2026-11-26, D-034 y D-035)
 
-Hecho en `work/feedback-usuarios`, **sin publicar**: las 7 fichas ficticias ocultas, correo
-corregido a `@aurahomes.com.mx` (el de `aurahomes.com` le llegaba a un tercero), afirmaciones sin
-respaldo reescritas, seis páginas legales preliminares (privacidad, términos Cancún + Dallas y
-Chicago preparados, cookies, terceros, reembolsos, accesibilidad), aviso de cookies, analítica con
-consentimiento, accesibilidad y el dominio en `wrangler.jsonc`.
+`aurahomes.com.mx` y `www` ya abren el sitio (dominio conectado al Worker el 2026-11-24). Desde el
+2026-11-26 el dominio muestra **solo** la página «Muy pronto» / «Coming soon», con WhatsApp, correo
+y una nota de privacidad. Todo lo demás —fichas, páginas legales, demo— está en el repositorio y
+vuelve con `comingSoon.enabled: false` en `data/site.json`.
 
-| # | Qué necesito de ti |
+Ya publicado antes de «Próximamente» (D-034): fichas ficticias fuera, correo `@aurahomes.com.mx`,
+afirmaciones sin respaldo reescritas, seis páginas legales preliminares, aviso de cookies,
+accesibilidad, responsable del aviso con C.P. 52600, portada marcada como IA.
+
+| # | Qué falta para quitar «Próximamente» |
 |---|---|
-| A | ✅ Decidido 2026-11-23: **publicar con textos preliminares**. Sigue pendiente la revisión del abogado |
-| B | **Aprobar el push** — los pasos exactos están en ese mismo archivo |
-| C | ✅ `banner.jpg` es de IA (Gemini): lleva la leyenda «Imagen ilustrativa generada con IA» y lo dicen el pie y los términos §5 |
-| D | ✅ Persona física, Juan Carlos Davila Garcia, con domicilio en Santiago Tianguistenco. **Falta el código postal** |
-| E | **Saber que el push cambia DNS**: crea los registros de `aurahomes.com.mx` y `www` en Cloudflare. Falla si ya existe un registro A/CNAME para esos nombres |
-| F | **`demo.html`** sigue publicado: dice «Borrador de Marketing · sujeto a aprobación del CEO», solo está en español y lo enlaza el menú. ✅ Se queda publicado; se quitó «Borrador de Marketing» (2026-11-23) |
-| G | Infra: confirmar que Bot Fight Mode y la instalación automática de Web Analytics están apagados; si no, la política de cookies dejaría de ser cierta |
-
-El punto 1 de abajo está **casi hecho**: los nameservers ya apuntan a Cloudflare y el correo ya
-llega; faltaba que el dominio abriera el sitio, y eso lo hace el próximo despliegue.
+| A | **Precios de los planes** — hay una página de planes a medio hacer, sin guardar, de la sesión «Página de precios y planes» (respaldo en `stash@{0}`) |
+| B | **Revisión legal** de los seis textos preliminares — no hay abogado todavía; paquete en `docs/legal/MARCO_LEGAL.md` |
+| C | Infra: confirmar que Bot Fight Mode y la instalación automática de Web Analytics están apagados |
 
 ## 0b. Pendientes de tu parte (CEO)
 
@@ -53,13 +49,13 @@ las habías decidido en Drive el 14 y el 29 de octubre; están registradas en
 
 | # | Qué necesito de ti | Qué desbloquea |
 |---|---|---|
-| 1 | **Conectar el dominio que ya compraste** (`aurahomes.com.mx`, D-033): nameservers a Cloudflare, Email Routing a tu Gmail y «enviar como» con Brevo | El correo del sitio, la recuperación de contraseña y el aviso al proveedor de D-017. El dominio ya es tuyo; falta enchufarlo |
+| 1 | ✅ Dominio conectado (2026-11-24) y Email Routing activo. **Falta «enviar como» con Brevo** | La recuperación de contraseña y el aviso al proveedor de D-017 |
 | 2 | **¿Los propietarios de `platform.db` son ficticios o hay clientes reales?** D-020 dice ficticios; tu nota a Marketing habla de 2 clientes pequeños reales | Si son ficticios, puedo reasignarlos a plan estándar y dejar de tratar esa base como intocable |
 | 3 | **Llenar la ficha de captura** de tu casa (está en Drive) | Publicar la primera propiedad real y retirar AUR-001, que es ficticia |
-| 4 | **Conseguir abogado** y enviarle el paquete del 29-oct. Antes faltan dos datos tuyos: persona física o empresa, y domicilio en México | El paso a datos reales de inquilinos y proveedores, y el aviso de privacidad del sitio |
+| 4 | **Conseguir abogado** y enviarle el paquete del 29-oct y `docs/legal/MARCO_LEGAL.md`. Datos del responsable ya completos (persona física, C.P. 52600) | El paso a datos reales de inquilinos y proveedores, y el aviso de privacidad del sitio |
 | 5 | **Confirmar el documento vigente de los planes.** Finanzas habla de «tres planes», tu orden del 14-oct lista cuatro, el código tiene cinco (con la prueba) | Que la matriz de planes y el material comercial digan lo mismo |
 | 6 | **¿`enterprise` conserva el agente?** D-031 lo reserva a los planes «+», lo que devuelve la asimetría que el encargo a Finanzas pide eliminar | Es una celda de `plans.py`; hoy está aplicado tal como lo escribiste |
-| 7 | **Aprobar el push** que publica el arreglo de «Ingresar» | 22 páginas del sitio siguen llevando a un error de navegador |
+| 7 | ✅ Publicado el 2026-11-24 | — |
 | 8 | **¿Se reactiva Fly?** | Es lo único que separa «pruebo yo en mi máquina» de «lo prueba alguien más» |
 | 9 | **D-011** nombre de la matriz y **D-012** dónde vive el demo | Material comercial |
 | 10 | **D-025 a D-030** (menos D-030a) | Valores por defecto que solo esperan tu visto bueno; ninguno frena la construcción |

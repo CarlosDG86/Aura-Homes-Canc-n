@@ -1,6 +1,27 @@
 # Publicar el sitio en aurahomes.com.mx — pasos para el CEO
 
-**Fecha:** 2026-11-23 · **Rama:** `work/feedback-usuarios` · **Decisión:** D-034
+**Fecha:** 2026-11-23 · **Actualizado:** 2026-11-26 · **Rama:** `work/feedback-usuarios` · **Decisiones:** D-034, D-035
+
+> **Estado al 2026-11-26:** publicado. `aurahomes.com.mx` y `www` abren el sitio (dominio conectado
+> desde el panel de Cloudflare el 2026-11-24) y hoy muestran **solo «Próximamente»** (D-035).
+> Lo de abajo queda como registro de cómo se hizo y como guía para la próxima publicación.
+
+## Encender o apagar «Próximamente»
+
+En `data/site.json` → `comingSoon.enabled`: `true` muestra solo «Próximamente»; `false` publica el
+sitio completo. Después:
+
+```
+python build.py
+git checkout main && git merge work/feedback-usuarios && git push
+```
+
+## Dónde está cada cosa en el panel de Cloudflare (diseño de 2026)
+
+- **Dominio del Worker:** menú izquierdo *Build* → **Compute** → **Workers & Pages** →
+  `aura-homes-cancun` → **Settings** → **Domains & Routes**.
+- **No usar** el botón azul «Add domain» de *Domains → Overview*: ese agrega una zona nueva, y la
+  de `aurahomes.com.mx` ya existe.
 
 Solo el **sitio público**. La plataforma no se publica: Fly está suspendida por decisión tuya.
 
@@ -10,7 +31,7 @@ Solo el **sitio público**. La plataforma no se publica: Fly está suspendida po
 |---|---|
 | Zona `aurahomes.com.mx` en Cloudflare | ✅ nameservers `cullen` / `alexandra.ns.cloudflare.com` |
 | Correo `@aurahomes.com.mx` (Email Routing) | ✅ registros MX de Cloudflare activos |
-| `aurahomes.com.mx` abre el sitio | ❌ **no resuelve**: ningún registro apunta al Worker |
+| `aurahomes.com.mx` abre el sitio | ❌ **no resolvía** → ✅ conectado el 2026-11-24 |
 | Sitio en la URL `workers.dev` | ✅ responde 200, con la versión de `main` |
 | `aurahomes.com` | ⚠️ **no es tuyo en Cloudflare**: su correo va a `gridhost.com` |
 

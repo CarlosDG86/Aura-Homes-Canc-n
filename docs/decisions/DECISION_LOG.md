@@ -435,6 +435,31 @@ pendiente y, cuando firme, `brand.legalReviewed` pasa a `true`.
 Detalle y pasos: [`docs/DESPLIEGUE_DOMINIO.md`](../DESPLIEGUE_DOMINIO.md) y
 [`docs/legal/MARCO_LEGAL.md`](../legal/MARCO_LEGAL.md).
 
+**Publicado el 2026-11-24** con aprobación expresa del CEO en la sesión. El dominio se conectó al
+Worker desde el panel de Cloudflare el mismo día. Ajustes publicados el 2026-11-25: código postal
+52600, portada marcada como IA, demo sin «Borrador de Marketing», menú activo en mayúsculas, salto
+a secciones bajo el encabezado y botón de WhatsApp de alto normal.
+
+---
+
+### D-035 · El dominio muestra solo «Próximamente» (2026-11-25)
+
+Orden del CEO: faltan los **precios de los planes** y los **detalles legales** para publicar en
+producción. Pregunta en la sesión: ¿todo el dominio o solo la plataforma? Respuesta: **todo el
+dominio**.
+
+- `data/site.json` → `comingSoon.enabled`. En `true`, `build.py` compila el sitio completo (y pasa
+  los mismos guardias de D-034), retira sus páginas de `dist/` y deja `/es/` y `/en/` como
+  «Muy pronto» / «Coming soon»: WhatsApp, correo, nota de privacidad con el responsable, sin
+  cookies ni JavaScript.
+- `dist/404.html` es la misma página y `wrangler.jsonc` sirve `404-page`: cualquier ruta vieja cae
+  ahí. `build.py` escribe `.assetsignore` y en este modo excluye también `demo.html`.
+- **Para volver:** `enabled: false`, `python build.py`, publicar. No hay que tocar nada más.
+
+Publicado el 2026-11-26 con aprobación expresa del CEO. Antes de publicar se apartó con
+`git stash` el trabajo sin guardar de la sesión «Página de precios y planes» y después se
+restauró intacto; su respaldo sigue en `stash@{0}`.
+
 ---
 
 ## D-017 · Pospuesta — SUPERADA por la orden del 2026-10-14
