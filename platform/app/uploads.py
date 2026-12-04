@@ -24,7 +24,7 @@ import uuid
 from typing import Optional, Tuple
 
 from fastapi import HTTPException, UploadFile
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
 
 PLATFORM_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -63,8 +63,61 @@ MAX_EDGE_PX = int(os.environ.get("UPLOAD_MAX_EDGE_PX", "1568"))
 ALLOWED_FORMATS = {"JPEG", "PNG", "WEBP"}
 
 #: Tope contra bombas de descompresión: una imagen de pocos KB puede declarar
-#: dimensiones enormes y agotar la memoria al abrirse.
-Image.MAX_IMAGE_PIXELS = 40_000_000
+#: dimensiones enormes y agotar la memoria al abrirse. Se comprueba A MANO
+#: contra `img.size` antes de decodificar (ver `abrir_imagen`): Pillow solo
+#: lanza error al doble de este valor, y entre una y dos veces solo avisa y
+#: decodifica igual —cientos de MB por petición en una máquina pequeña—.
+MAX_PIXELES = int(os.environ.get("UPLOAD_MAX_PIXELS", "40000000"))
+Image.MAX_IMAGE_PIXELS = MAX_PIXELES
+
+
+def abrir_imagen(raw: bytes, mensaje_invalida: str) -> "Image.Image":
+    """Abre, valida y decodifica una imagen sin exponerse a una bomba.
+
+    La usan las fotos de los tickets y las imágenes del expediente. Orden:
+    leer solo la cabecera, mirar las dimensiones, y SOLO entonces decodificar.
+    Cualquier fallo es un 400 con un mensaje entendible, nunca un 500.
+    """
+    try:
+        img = Image.open(io.BytesIO(raw))       # solo cabecera; no decodifica
+        ancho, alto = img.size
+        if ancho * alto > MAX_PIXELES:
+            raise _DemasiadoGrande()
+        img.verify()                            # detecta corrupción
+        img = Image.open(io.BytesIO(raw))       # verify() la deja inutilizable
+        img.load()
+        return img
+    except (_DemasiadoGrande, Image.DecompressionBombError):
+        raise HTTPException(
+            status_code=400,
+            detail=(f"La imagen es demasiado grande (más de {MAX_PIXELES // 1_000_000} "
+                    "megapíxeles). Mándala en una resolución menor."),
+        )
+    except HTTPException:
+        raise
+    except Exception:  # noqa: BLE001 — cualquier error al decodificar es un archivo malo
+        raise HTTPException(status_code=400, detail=mensaje_invalida)
+
+
+class _DemasiadoGrande(Exception):
+    pass
+
+
+def solo_pixeles(img: "Image.Image", con_transparencia: bool = False) -> "Image.Image":
+    """Una imagen NUEVA con los píxeles y nada más.
+
+    Re-guardar la misma imagen no basta: Pillow copia de `img.info` al
+    guardar el XMP (donde muchos teléfonos ponen el GPS), el comentario y el
+    perfil ICC, y `convert()` conserva `info`. Construida desde los bytes de
+    los píxeles, la imagen no tiene de dónde heredar nada.
+    """
+    if img.mode not in ("RGB", "L") and not (con_transparencia and img.mode in ("RGBA", "LA")):
+        transparente = con_transparencia and (
+            img.mode in ("RGBA", "LA", "PA")
+            or getattr(img, "has_transparency_data", False)
+            or "transparency" in img.info)
+        img = img.convert("RGBA" if transparente else "RGB")
+    return Image.frombytes(img.mode, img.size, img.tobytes())
 
 
 def _ticket_dir(ticket_id: int) -> str:
@@ -105,16 +158,9 @@ def recodificar_foto(raw: bytes) -> Tuple[bytes, int, int]:
         )
 
     # Validación por contenido: Pillow falla si los bytes no son una imagen,
-    # sin importar cómo se llame el archivo ni qué Content-Type declare.
-    try:
-        img = Image.open(io.BytesIO(raw))
-        img.verify()  # detecta corrupción sin decodificar entero
-        img = Image.open(io.BytesIO(raw))  # verify() deja la imagen inutilizable
-    except (UnidentifiedImageError, OSError):
-        raise HTTPException(
-            status_code=400,
-            detail="El archivo no es una imagen válida (se aceptan JPG, PNG o WEBP).",
-        )
+    # sin importar cómo se llame el archivo ni qué Content-Type declare. Las
+    # dimensiones se miran antes de decodificar (bombas de descompresión).
+    img = abrir_imagen(raw, "El archivo no es una imagen válida (se aceptan JPG, PNG o WEBP).")
 
     if (img.format or "").upper() not in ALLOWED_FORMATS:
         raise HTTPException(status_code=400, detail="Formato no admitido. Usa JPG, PNG o WEBP.")
@@ -124,6 +170,8 @@ def recodificar_foto(raw: bytes) -> Tuple[bytes, int, int]:
     # (incluido el EXIF con GPS) sobrevive.
     img = img.convert("RGB")
     img.thumbnail((MAX_EDGE_PX, MAX_EDGE_PX), Image.LANCZOS)
+    # `convert` conserva `info` (XMP con GPS, comentario): solo los píxeles.
+    img = solo_pixeles(img)
     out = io.BytesIO()
     img.save(out, format="JPEG", quality=82, optimize=True)
     return out.getvalue(), img.width, img.height

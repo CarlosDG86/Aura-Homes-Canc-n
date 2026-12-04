@@ -16,7 +16,7 @@ from .auth import hash_password
 from .auth import router as auth_router
 from .db import Base, SessionLocal, engine
 from .routers import (
-    acceso, admin, cotizaciones, cuentas_ui, exportacion, fiscal, owner,
+    acceso, admin, cotizaciones, cuentas_ui, documentos, exportacion, fiscal, owner,
     owner_dashboard, owner_portal, pages, payments, proveedores, site_content,
     tenant, whatsapp,
 )
@@ -165,6 +165,9 @@ app.include_router(cuentas_ui.router)
 # Va al final porque importa de `tenant`, `owner_portal` y `pages`. Ninguna de
 # sus rutas comparte prefijo con parámetro con las de arriba.
 app.include_router(whatsapp.router)
+# Expediente compartido (MODULO_DOCUMENTOS.md). `/owner/documentos` y
+# `/inquilino/documentos` no comparten prefijo con parámetro con nada de arriba.
+app.include_router(documentos.router)
 
 
 @app.get("/")
@@ -284,6 +287,18 @@ def on_startup() -> None:
     # una base nueva y vacía, así que las pruebas pasarían y solo la base del
     # CEO quedaría sin migrar.
     migrate.migrar(engine, SessionLocal, verbose=is_mock())
+
+    # Archivos de WhatsApp abandonados (fotos de un reporte, una INE para el
+    # expediente) y conversaciones caducadas: se limpian al arrancar, no solo
+    # cuando el mismo teléfono vuelve a escribir. Va antes del bloque de
+    # siembra, que puede salir de la función con `return`.
+    from .whatsapp import bot as _wa_bot
+
+    _purga_db = SessionLocal()
+    try:
+        _wa_bot.purgar_abandonadas(_purga_db, forzar=True)
+    finally:
+        _purga_db.close()
 
     if is_mock():
         print("=" * 72)

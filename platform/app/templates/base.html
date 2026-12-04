@@ -74,9 +74,10 @@
           <a class="nav-item{% if active == 'fiscal' %} is-active{% endif %}" href="/owner/fiscal">Año fiscal</a>
           <a class="nav-item{% if active == 'exportar' %} is-active{% endif %}" href="/owner/fiscal/exportaciones">Paquetes fiscales</a>
         </details>
-        <details class="nav-group"{% if active in ['tenants', 'announcements', 'messages'] %} open{% endif %}>
+        <details class="nav-group"{% if active in ['tenants', 'announcements', 'messages', 'documentos'] %} open{% endif %}>
           <summary class="nav-group-title">Inquilinos{% if unread_messages %} <span class="nav-badge">{{ unread_messages }}</span>{% endif %}</summary>
           <a class="nav-item{% if active == 'tenants' %} is-active{% endif %}" href="/owner/inquilinos">Mis inquilinos</a>
+          <a class="nav-item{% if active == 'documentos' %} is-active{% endif %}" href="/owner/documentos">Documentos</a>
           <a class="nav-item{% if active == 'announcements' %} is-active{% endif %}" href="/owner/comunicados">Comunicados</a>
           <a class="nav-item{% if active == 'messages' %} is-active{% endif %}" href="/owner/mensajes">
             Mensajes
@@ -85,9 +86,10 @@
         </details>
 
       {% elif role == 'tenant' %}
-        <details class="nav-group"{% if active in ['tenant'] %} open{% endif %}>
+        <details class="nav-group"{% if active in ['tenant', 'documentos'] %} open{% endif %}>
           <summary class="nav-group-title">General</summary>
           <a class="nav-item{% if active == 'tenant' %} is-active{% endif %}" href="/inquilino">Mi vivienda</a>
+          <a class="nav-item{% if active == 'documentos' %} is-active{% endif %}" href="/inquilino/documentos">Documentos</a>
         </details>
         <details class="nav-group"{% if active in ['new-ticket'] %} open{% endif %}>
           <summary class="nav-group-title">Mantenimiento</summary>

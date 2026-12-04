@@ -336,6 +336,64 @@ def get_scoped_document_or_404(db: Session, user: User, document_id: int):
     return doc
 
 
+# --- Expediente compartido (MODULO_DOCUMENTOS.md) ----------------------------
+
+
+def scoped_shared_documents(db: Session, user: User, include_withdrawn: bool = False) -> Query:
+    """Documentos del expediente que este usuario puede ver.
+
+    Se resuelve por la cadena documento → casa → `scoped_properties`, el mismo
+    criterio que ya decide qué casas ve cada rol:
+
+    - admin: todos
+    - owner: los de sus casas (`Property.owner_id`)
+    - inquilino: los de la casa donde tiene un arrendamiento ACTIVO hoy. Al
+      terminar el contrato deja de ver el expediente entero, incluidos los
+      documentos que subió él: el expediente es de la casa, no de la persona.
+
+    Además se exige que la cuenta del documento coincida con la de la casa: un
+    documento con `account_id` de otra cuenta colgado de esta casa sería un
+    error de datos, y ante la duda se esconde, no se muestra.
+
+    **Esto no toca `scoped_documents`.** Los comprobantes fiscales siguen
+    invisibles para el inquilino; aquí no hay ninguna consulta a `documents`.
+
+    `include_withdrawn` es un único punto de decisión, como en proveedores: los
+    retirados solo aparecen cuando quien llama lo pide expresamente.
+    """
+    from sqlalchemy import or_
+
+    from .models import SharedDocument
+
+    ids_props = [p.id for p in scoped_properties(db, user).with_entities(Property.id).all()]
+    if not ids_props:
+        return db.query(SharedDocument).filter(SharedDocument.id.is_(None))
+    q = (db.query(SharedDocument)
+         .join(Property, Property.id == SharedDocument.property_id)
+         .filter(SharedDocument.property_id.in_(ids_props),
+                 or_(SharedDocument.account_id.is_(None),
+                     Property.account_id.is_(None),
+                     SharedDocument.account_id == Property.account_id)))
+    if not include_withdrawn:
+        q = q.filter(SharedDocument.withdrawn_at.is_(None))
+    return q
+
+
+def get_scoped_shared_document_or_404(db: Session, user: User, doc_id: int):
+    """Un documento del expediente, incluidos los retirados, o 404.
+
+    Incluye los retirados para que la ruta decida (un retirado no se descarga,
+    pero su constancia se muestra); ajeno e inexistente dan el mismo 404.
+    """
+    from .models import SharedDocument
+
+    doc = (scoped_shared_documents(db, user, include_withdrawn=True)
+           .filter(SharedDocument.id == doc_id).first())
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Documento no encontrado")
+    return doc
+
+
 # --- Gastos (E13) ------------------------------------------------------------
 
 

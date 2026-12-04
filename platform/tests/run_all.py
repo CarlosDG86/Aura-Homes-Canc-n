@@ -11,6 +11,7 @@ Uso:
 """
 from __future__ import annotations
 
+import os
 import pathlib
 import re
 import subprocess
@@ -21,6 +22,17 @@ RESUMEN = re.compile(r"RESULTADO:\s*(\d+)\s*pasaron,\s*(\d+)\s*fallaron")
 
 
 def main() -> int:
+    # La consola de Windows viene en cp1252: un «≤» o el carácter de reemplazo en la salida
+    # de una suite tumbaba el ejecutor con UnicodeEncodeError y daba un rojo
+    # falso en cualquier máquina sin UTF-8. Lo propio se escribe sustituyendo
+    # lo que la consola no sepa pintar, y las suites hablan UTF-8 siempre.
+    try:
+        sys.stdout.reconfigure(errors="replace")
+        sys.stderr.reconfigure(errors="replace")
+    except (AttributeError, ValueError):
+        pass
+    entorno = {**os.environ, "PYTHONIOENCODING": "utf-8"}
+
     suites = sorted(RAIZ.glob("test_*.py"))
     if not suites:
         print("ERROR: no se encontró ninguna suite", file=sys.stderr)
@@ -33,7 +45,7 @@ def main() -> int:
         r = subprocess.run(
             [sys.executable, str(suite)],
             capture_output=True, text=True, encoding="utf-8", errors="replace",
-            cwd=RAIZ.parent,
+            cwd=RAIZ.parent, env=entorno,
         )
         salida = (r.stdout or "") + (r.stderr or "")
         m = RESUMEN.search(salida)

@@ -84,6 +84,24 @@
         </div>
         {% endif %}
 
+        {% if m.lista %}
+        <details>
+          <summary>{{ m.lista.boton }}</summary>
+          <div class="acciones-fila">
+            {% for b in m.lista.filas %}
+            <form method="post" action="/admin/whatsapp/simulador" class="inline-form">
+              {{ csrf_input(request) }}
+              <input type="hidden" name="tel" value="{{ tel }}">
+              <input type="hidden" name="tipo" value="lista">
+              <input type="hidden" name="boton_id" value="{{ b.id }}">
+              <input type="hidden" name="boton_titulo" value="{{ b.titulo }}">
+              <button class="btn btn-sm" type="submit">{{ b.titulo }}</button>
+            </form>
+            {% endfor %}
+          </div>
+        </details>
+        {% endif %}
+
         {% if f.direction == 'out' and f.object_type and f.wa_message_id %}
         <details>
           <summary>Responder citando este mensaje</summary>
@@ -126,6 +144,16 @@
       <input name="texto" maxlength="1024">
     </label>
     <div class="form-actions"><button class="btn" type="submit">Enviar foto</button></div>
+  </form>
+
+  <form method="post" action="/admin/whatsapp/simulador" enctype="multipart/form-data" class="form-grid">
+    {{ csrf_input(request) }}
+    <input type="hidden" name="tel" value="{{ tel }}">
+    <input type="hidden" name="tipo" value="documento">
+    <label>Documento (PDF; también puedes probar con otros tipos para ver el rechazo)
+      <input type="file" name="archivo" required>
+    </label>
+    <div class="form-actions"><button class="btn" type="submit">Enviar documento</button></div>
   </form>
 
   <form method="post" action="/admin/whatsapp/simulador" class="inline-form">

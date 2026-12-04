@@ -1163,3 +1163,37 @@ class WhatsAppMessage(Base):
     body = Column(Text, nullable=True)
     meta = Column(Text, nullable=True)
     created_at = Column(DateTime, nullable=False, server_default=func.now(), index=True)
+
+
+class SharedDocument(Base):
+    """Expediente compartido de una casa: propietario ↔ inquilino (MODULO_DOCUMENTOS.md).
+
+    Tabla aparte de `documents` a propósito: aquella guarda comprobantes
+    fiscales que el inquilino NO debe ver, y esta lo contrario. Con dos tablas
+    y dos funciones de alcance, ningún cambio en una puede abrir la otra.
+
+    - `lease_id` dice bajo qué contrato se subió, como constancia; el acceso NO
+      depende de él sino del arrendamiento activo de hoy (`scoping`).
+    - `account_id` se copia de la casa al subir, para que la frontera de
+      aislamiento de la cuenta (D-013) quede escrita en la propia fila.
+    - Retirar deja la fila: `withdrawn_*` responde quién, cuándo y por qué.
+    """
+
+    __tablename__ = "shared_documents"
+
+    id = Column(Integer, primary_key=True)
+    property_id = Column(Integer, ForeignKey("properties.id"), nullable=False, index=True)
+    lease_id = Column(Integer, ForeignKey("leases.id"), nullable=True)
+    account_id = Column(Integer, ForeignKey("accounts.id"), nullable=True, index=True)
+    category = Column(String(30), nullable=False, default="otro")
+    file_name = Column(String, nullable=True)        # original, saneado
+    stored_path = Column(String, nullable=True)      # relativa a UPLOAD_DIR
+    content_type = Column(String, nullable=True)
+    bytes = Column(Integer, nullable=True)
+    sha256 = Column(String, nullable=True)
+    uploaded_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    source = Column(String(10), nullable=False, default="web")  # web | whatsapp
+    created_at = Column(DateTime, nullable=False, server_default=func.now())
+    withdrawn_at = Column(DateTime, nullable=True)
+    withdrawn_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    withdrawn_reason = Column(String(300), nullable=True)

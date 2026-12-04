@@ -10,6 +10,7 @@ Qué se avisa y a quién:
 | Mensaje del propietario | inquilino | `aura_mensaje_propietario` |
 | Comentario del propietario | inquilino que reportó | `aura_comentario_ticket` |
 | Cambio de estado | inquilino que reportó | `aura_estado_ticket` |
+| Documento nuevo en el expediente | la otra parte de la casa | `aura_documento_nuevo` |
 
 Tres reglas para todo el módulo:
 
@@ -201,4 +202,36 @@ def notificar_cambio_estado(db, ticket: MaintenanceTicket, actor_id: Optional[in
                               etiqueta(ticket.status)],
                              user_id=inquilino.id, object_type="ticket",
                              object_id=ticket.id, kind="aviso_estado")
+    return True
+
+
+@_seguro
+def notificar_documento(db, doc, autor: User, destinatario: User, prop: Property,
+                        mensaje: Optional[Message] = None) -> bool:
+    """Avisa a la otra parte de que hay un documento nuevo en el expediente.
+
+    Quién es «la otra parte» lo decide `documentos_servicio` (el propietario de
+    la casa, o los inquilinos con arrendamiento activo en ella); aquí solo se
+    comprueba que tenga un vínculo activo.
+
+    El aviso se cuelga del `Message` de la bandeja cuando lo hay, no del
+    documento: así, si la persona responde deslizando el aviso, su respuesta
+    llega como contestación a ese mensaje, por el camino que ya existe.
+    """
+    from .documentos_servicio import etiqueta_categoria
+    from .whatsapp import cliente
+
+    tel = _destino(db, destinatario)
+    if not tel:
+        return False
+    if mensaje is not None:
+        tipo, ident = "message", mensaje.id
+    else:
+        tipo, ident = "shared_document", doc.id
+    cliente.enviar_plantilla(
+        db, tel, "aura_documento_nuevo",
+        [autor.name if autor else "Alguien", etiqueta_categoria(doc.category),
+         prop.title if prop else "tu casa"],
+        user_id=destinatario.id, object_type=tipo, object_id=ident,
+        kind="aviso_documento")
     return True

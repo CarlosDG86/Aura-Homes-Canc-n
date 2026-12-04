@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Documentos — Aura Homes Cancún{% endblock %}
+{% block content %}
+<h1>Documentos</h1>
+{% if flash %}
+<div class="alert alert-{{ 'error' if flash.kind == 'error' else 'success' }}">{{ flash.message }}</div>
+{% endif %}
+
+{% if not prop %}
+<div class="card"><p class="muted">No tienes un arrendamiento activo, así que no hay expediente que mostrar.</p></div>
+{% else %}
+<p class="muted">El expediente de <strong>{{ prop.title }}</strong>. Lo que hay aquí lo ven tú y tu propietario: contrato, reglamento, recibos, actas de entrega.</p>
+{% if mock_mode %}
+<div class="alert alert-warning">Modo pruebas: sube solo archivos de prueba. Nada de identificaciones ni comprobantes reales.</div>
+{% endif %}
+
+<section class="card">
+  <h2>Subir un documento</h2>
+  <form method="post" action="/inquilino/documentos" enctype="multipart/form-data" class="form-grid">
+    {{ csrf_input(request) }}
+    <label>Tipo de documento
+      <select name="category" required>
+        {% for clave, nombre in categorias.items() %}<option value="{{ clave }}">{{ nombre }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Archivo (PDF, JPG o PNG, hasta {{ max_mb }} MB)
+      <input type="file" name="archivo" accept="application/pdf,image/jpeg,image/png" required>
+    </label>
+    <div class="form-actions"><button class="btn btn-primary" type="submit">Subir</button></div>
+  </form>
+  <p class="hint">También puedes mandarlo por WhatsApp al número de la plataforma, si lo tienes vinculado.</p>
+</section>
+
+<section class="card">
+  <h2>En el expediente</h2>
+  {% if not docs %}
+    <p class="muted">Todavía no hay documentos.</p>
+  {% else %}
+  <table>
+    <thead><tr><th>Tipo</th><th>Archivo</th><th>Subió</th><th>Fecha</th><th></th></tr></thead>
+    <tbody>
+      {% for d in docs %}
+      <tr>
+        <td>{{ etiqueta(d.category) }}</td>
+        <td><a href="/inquilino/documentos/{{ d.id }}/descargar">{{ d.file_name }}</a>
+            {% if d.source == 'whatsapp' %}<span class="chip">WhatsApp</span>{% endif %}</td>
+        <td>{{ autores[d.uploaded_by_user_id].name if d.uploaded_by_user_id in autores else '—' }}</td>
+        <td>{{ d.created_at.strftime('%d/%m/%Y') if d.created_at else '—' }}</td>
+        <td>
+          {% if d.uploaded_by_user_id == user.id %}
+          <details>
+            <summary>Retirar</summary>
+            <form method="post" action="/inquilino/documentos/{{ d.id }}/retirar" class="inline-form"
+                  data-confirm="¿Retirar este documento? Dejará de verse; queda constancia de que existió.">
+              {{ csrf_input(request) }}
+              <input name="motivo" required maxlength="300" placeholder="Motivo">
+              <button class="btn btn-sm btn-danger" type="submit">Retirar</button>
+            </form>
+          </details>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

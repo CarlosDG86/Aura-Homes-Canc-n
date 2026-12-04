@@ -546,9 +546,12 @@ with TestClient(app) as c:
 
     print("\n== 16. Tipos no soportados, baja y personas inactivas ==")
     rows = escribir(c, 3, tipo="audio")
-    check("nota de voz -> pide texto o foto", "texto y fotos" in texto_de(rows))
+    check("nota de voz -> pide texto, foto o PDF", "texto, fotos y PDF" in texto_de(rows))
+    # Un documento ya se atiende (expediente compartido); uno que no es PDF,
+    # JPG ni PNG recibe su propio rechazo. El flujo completo: test_documentos.
     rows = escribir(c, 3, tipo="document")
-    check("documento -> pide texto o foto", "texto y fotos" in texto_de(rows))
+    check("documento sin tipo admitido -> solo PDF, JPG o PNG",
+          "Solo puedo guardar PDF, JPG o PNG" in texto_de(rows))
     d = SessionLocal(); d.get(User, TC).is_active = False; d.commit(); d.close()
     rows = escribir(c, 5, "hola")
     check("usuario dado de baja: misma respuesta que un desconocido",
@@ -676,7 +679,19 @@ with TestClient(app) as c:
     t = tok(cad, f"/admin/whatsapp/simulador?tel={e164(3)}")
     r = cad.post("/admin/whatsapp/simulador", data={"tel": e164(3), "tipo": "foto", "texto": "",
                  "csrf_token": t}, files={"foto": ("f.jpg", jpeg_con_gps(400, 300), "image/jpeg")})
-    check("subir foto en el simulador", r.status_code == 200 and "qué pasa" in r.text)
+    # Desde el expediente compartido, una foto en el menú pregunta qué es.
+    check("subir foto en el simulador",
+          r.status_code == 200 and "¿Qué hago con ella?" in r.text
+          and 'name="boton_id" value="d_guardar"' in r.text
+          and 'name="boton_id" value="d_reportar"' in r.text)
+    t = tok(cad, f"/admin/whatsapp/simulador?tel={e164(3)}")
+    r = cad.post("/admin/whatsapp/simulador", data={"tel": e164(3), "tipo": "boton",
+                 "boton_id": "d_reportar", "boton_titulo": "Reportar problema", "csrf_token": t})
+    check("la foto elegida como problema arranca el reporte",
+          r.status_code == 200 and "Recibí la foto. Ahora cuéntame" in r.text)
+    t = tok(cad, f"/admin/whatsapp/simulador?tel={e164(3)}")
+    cad.post("/admin/whatsapp/simulador", data={"tel": e164(3), "tipo": "texto",
+             "texto": "cancelar", "csrf_token": t})
     t = tok(cad, "/admin/whatsapp/simulador")
     r = cad.post("/admin/whatsapp/simulador", data={"tel": "+52 998 123 4567", "tipo": "texto",
                  "texto": "hola", "csrf_token": t})

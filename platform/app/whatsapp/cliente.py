@@ -52,6 +52,11 @@ MAX_BOTONES = 3
 MAX_TITULO_BOTON = 20
 MAX_CUERPO_TEXTO = 4096
 MAX_CUERPO_BOTONES = 1024
+#: Mensajes de lista: límites de Meta. Igual que con los botones, pasarlos es
+#: un error de programación y no algo que se recorte en silencio.
+MAX_FILAS_LISTA = 10
+MAX_TITULO_FILA = 24
+MAX_BOTON_LISTA = 20
 
 #: Idioma de las plantillas. Español de México: es lo que Meta aprueba y lo
 #: que lee un inquilino en Cancún.
@@ -184,6 +189,16 @@ PLANTILLAS = {
                    "Puedes ver el detalle en la plataforma."),
         "ejemplo": ["TCK-2026-0012", "Gotea la llave del lavabo", "En progreso"],
     },
+    "aura_documento_nuevo": {
+        "categoria": "UTILITY",
+        # MODULO_DOCUMENTOS.md §6 la proponía empezando por el nombre; Meta
+        # rechaza cuerpos que empiezan o terminan en variable, de ahí el
+        # «Documento nuevo:» delante y la última línea.
+        "cuerpo": ("Documento nuevo: {{1}} subió un documento ({{2}}) al expediente "
+                   "de {{3}}.\n\n"
+                   "Puedes verlo y descargarlo en la plataforma, en «Documentos»."),
+        "ejemplo": ["Ana López", "Recibo de pago", "Casa Palmas"],
+    },
 }
 
 
@@ -310,6 +325,37 @@ def enviar_botones(db, telefono: str, texto: str, botones: Iterable[Tuple[str, s
                                cuerpo=texto, meta=meta, **kw)
 
 
+def enviar_lista(db, telefono: str, texto: str, boton: str,
+                 filas: Iterable[Tuple[str, str]], **kw):
+    """Mensaje de lista: un botón que despliega hasta diez filas `(id, título)`.
+
+    Se usa cuando las opciones no caben en tres botones (las categorías del
+    expediente, las casas de un propietario).
+    """
+    filas = list(filas)
+    if not 1 <= len(filas) <= MAX_FILAS_LISTA:
+        raise ValueError(f"WhatsApp admite de 1 a {MAX_FILAS_LISTA} filas ({len(filas)}).")
+    if not boton or len(boton) > MAX_BOTON_LISTA:
+        raise ValueError(f"Botón de lista inválido: «{boton}».")
+    for _id, titulo in filas:
+        if not titulo or len(titulo) > MAX_TITULO_FILA:
+            raise ValueError(f"Título de fila demasiado largo: «{titulo}».")
+    texto = (texto or "")[:MAX_CUERPO_BOTONES]
+    payload = {
+        "type": "interactive",
+        "interactive": {
+            "type": "list",
+            "body": {"text": texto},
+            "action": {"button": boton,
+                       "sections": [{"title": boton,
+                                     "rows": [{"id": i, "title": t} for i, t in filas]}]},
+        },
+    }
+    meta = {"lista": {"boton": boton, "filas": [{"id": i, "titulo": t} for i, t in filas]}}
+    return _registrar_y_enviar(db, telefono, payload, kind=kw.pop("kind", "lista"),
+                               cuerpo=texto, meta=meta, **kw)
+
+
 def enviar_plantilla(db, telefono: str, nombre: str, variables: Sequence, **kw):
     """Plantilla aprobada por Meta. En simulación se guarda el texto ya armado."""
     if nombre not in PLANTILLAS:
@@ -339,7 +385,7 @@ _MEDIA_SIMULADA_MAX = 20
 
 
 def registrar_media_simulada(datos: bytes, mime: str = "image/jpeg") -> str:
-    """Guarda una foto para que el bot la «descargue» como si viniera de Meta."""
+    """Guarda una foto o un PDF para que el bot lo «descargue» como si viniera de Meta."""
     media_id = f"sim-media-{uuid.uuid4().hex}"
     _MEDIA_SIMULADA[media_id] = (datos, mime)
     while len(_MEDIA_SIMULADA) > _MEDIA_SIMULADA_MAX:
@@ -371,18 +417,26 @@ def _descarga_live(media_id: str, max_bytes: int) -> Tuple[bytes, str]:
     return datos, info.get("mime_type") or ""
 
 
-def descargar_media(media_id: str) -> Tuple[bytes, str]:
-    """Bytes y tipo MIME de una foto recibida. Lanza `MediaNoDisponible`."""
+def descargar_media(media_id: str, max_bytes: Optional[int] = None) -> Tuple[bytes, str]:
+    """Bytes y tipo MIME de una foto o documento recibido. Lanza `MediaNoDisponible`.
+
+    En simulación se LEE sin consumir: un documento se descarga al confirmar,
+    varios turnos después de llegar, y la persona puede volver atrás. El tope
+    de 20 entradas sigue acotando la memoria.
+    """
     from ..uploads import MAX_BYTES
 
     if is_mock():
         if media_id not in _MEDIA_SIMULADA:
-            raise MediaNoDisponible("La foto simulada ya no está disponible.")
-        return _MEDIA_SIMULADA.pop(media_id)
+            raise MediaNoDisponible("El archivo simulado ya no está disponible.")
+        datos, mime = _MEDIA_SIMULADA[media_id]
+        if max_bytes is not None and len(datos) > max_bytes:
+            raise MediaNoDisponible("El archivo supera el tamaño máximo.")
+        return datos, mime
     if not canal_configurado():
         raise MediaNoDisponible("El canal de WhatsApp no está configurado.")
     try:
-        return _descarga_live(media_id, MAX_BYTES)
+        return _descarga_live(media_id, max_bytes or MAX_BYTES)
     except MediaNoDisponible:
         raise
     except Exception as exc:  # noqa: BLE001

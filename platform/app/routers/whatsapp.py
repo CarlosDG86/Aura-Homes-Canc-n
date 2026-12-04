@@ -240,6 +240,7 @@ def simulador(request: Request, db: Session = Depends(get_db), tel: str = ""):
             except ValueError:
                 meta = {}
             mensajes.append({"fila": f, "botones": meta.get("botones") or [],
+                             "lista": meta.get("lista"),
                              "plantilla": meta.get("plantilla"), "cita": meta.get("cita")})
         v = vinculo.vinculo_activo_de_telefono(db, telefono)
         vinculado = db.get(User, v.user_id) if v else None
@@ -270,7 +271,8 @@ def simulador_enviar(request: Request, db: Session = Depends(get_db),
                      tel: str = Form(...), tipo: str = Form("texto"), texto: str = Form(""),
                      boton_id: str = Form(""), boton_titulo: str = Form(""),
                      contexto_id: str = Form(""),
-                     foto: Optional[UploadFile] = File(None), csrf_token: str = Form("")):
+                     foto: Optional[UploadFile] = File(None),
+                     archivo: Optional[UploadFile] = File(None), csrf_token: str = Form("")):
     """Inyecta un mensaje como si llegara de Meta y lo procesa en el acto."""
     _admin_en_simulacion(request, db)
     telefono = _telefono_de_prueba(tel)
@@ -284,6 +286,24 @@ def simulador_enviar(request: Request, db: Session = Depends(get_db),
         msg.update(type="interactive", interactive={
             "type": "button_reply", "button_reply": {"id": boton_id[:256],
                                                      "title": boton_titulo[:20]}})
+    elif tipo == "lista" and boton_id:
+        # Una fila tocada en un mensaje de lista llega como `list_reply`.
+        msg.update(type="interactive", interactive={
+            "type": "list_reply", "list_reply": {"id": boton_id[:256],
+                                                 "title": boton_titulo[:24]}})
+    elif tipo == "documento":
+        if archivo is None or not archivo.filename:
+            request.session["wa_sim_flash"] = {"kind": "error", "message": "Elige un archivo."}
+            return _volver(telefono)
+        from ..docstore import MAX_DOC_BYTES
+
+        # Se declara el tipo que diría Meta (el del navegador); el bot igual
+        # decide por los bytes, como con un archivo real.
+        mime = archivo.content_type or "application/octet-stream"
+        media_id = cliente.registrar_media_simulada(archivo.file.read(MAX_DOC_BYTES + 1), mime)
+        msg.update(type="document", document={"id": media_id, "mime_type": mime,
+                                              "filename": (archivo.filename or "")[:200],
+                                              "caption": texto[:1024]})
     elif tipo == "foto":
         if foto is None or not foto.filename:
             request.session["wa_sim_flash"] = {"kind": "error", "message": "Elige una foto."}

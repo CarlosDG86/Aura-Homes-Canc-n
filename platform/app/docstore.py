@@ -140,6 +140,101 @@ def guardar_documento(archivo: UploadFile, ticket_id: int) -> dict:
     }
 
 
+#: Lo que admite el expediente compartido: el XML fiscal NO. Un CFDI no tiene
+#: nada que hacer en el expediente de la casa, y aceptarlo aquí sería abrir
+#: un segundo camino para algo que solo se entrega como opaco en el área fiscal.
+TIPOS_EXPEDIENTE = ("pdf", "jpeg", "png")
+
+
+def _limpiar_imagen(datos: bytes, tipo: str) -> bytes:
+    """Re-guarda una JPG/PNG en su mismo formato, sin metadatos.
+
+    No se reduce de tamaño (a diferencia de las fotos de un reporte): en el
+    expediente van identificaciones y contratos escaneados, y la letra chica
+    tiene que seguir siendo legible. Lo que sí se elimina es todo lo que no es
+    la imagen: EXIF, XMP (los dos pueden llevar el GPS de quien la tomó),
+    comentarios, textos de PNG, perfil ICC y cualquier cosa pegada al final
+    del archivo. Se consigue reconstruyendo la imagen desde los píxeles
+    (`uploads.solo_pixeles`), no re-guardando la original.
+    """
+    import io
+
+    from .uploads import abrir_imagen, solo_pixeles
+
+    img = abrir_imagen(datos, "La imagen está dañada o no es una imagen válida.")
+    img = solo_pixeles(img, con_transparencia=(tipo == "png"))
+    out = io.BytesIO()
+    if tipo == "jpeg":
+        img.save(out, format="JPEG", quality=92, optimize=True)
+    else:
+        img.save(out, format="PNG", optimize=True)
+    return out.getvalue()
+
+
+def validar_expediente(datos: bytes) -> Tuple[str, bytes]:
+    """Valida un archivo para el expediente. Devuelve `(tipo, bytes_limpios)`.
+
+    Aparte de `guardar_bytes_expediente` para que WhatsApp pueda validar al
+    RECIBIR el archivo y decirlo en el acto («pasa de 5 MB»), en vez de
+    después de que la persona eligió categoría y confirmó. Las imágenes salen
+    ya sin metadatos, así que lo que se aparte en espera tampoco lleva GPS.
+    """
+    if not datos:
+        raise HTTPException(status_code=400, detail="El archivo llegó vacío.")
+    if len(datos) > MAX_DOC_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"El archivo pasa de {MAX_DOC_BYTES // (1024 * 1024)} MB.",
+        )
+    tipo = detectar_tipo(datos)
+    if tipo not in TIPOS_EXPEDIENTE:
+        raise HTTPException(
+            status_code=400,
+            detail=("Solo se aceptan PDF, JPG y PNG. Word, Excel y ZIP quedan fuera "
+                    "a propósito: pueden llevar macros y no hay forma de comprobar "
+                    "que son inofensivos."),
+        )
+    if tipo in ("jpeg", "png"):
+        datos = _limpiar_imagen(datos, tipo)
+    return tipo, datos
+
+
+def guardar_bytes_expediente(datos: bytes, property_id: int, nombre: Optional[str]) -> dict:
+    """Valida y guarda un documento del expediente compartido de una casa.
+
+    Recibe bytes y no un `UploadFile` por el mismo motivo que las fotos: lo
+    usan la web y WhatsApp (cuyo archivo llega descargado de Meta), y un solo
+    camino de validación significa que endurecerlo endurece los dos.
+
+    Mismas reglas que los comprobantes (sniff por bytes, extensión del tipo
+    detectado, nombre en disco uuid, 5 MB, sha256), con dos diferencias:
+    no se acepta XML, y las imágenes se re-guardan sin metadatos.
+    """
+    tipo, datos = validar_expediente(datos)
+
+    content_type, extension = TIPOS[tipo]
+    carpeta = os.path.join(UPLOAD_DIR, "expedientes", str(int(property_id)))
+    os.makedirs(carpeta, exist_ok=True)
+    nombre_disco = f"{uuid.uuid4().hex}{extension}"
+    with open(os.path.join(carpeta, nombre_disco), "wb") as fh:
+        fh.write(datos)
+
+    # El nombre mostrado conserva lo que la persona reconoce, pero con la
+    # extensión del tipo REAL: «contrato.exe» que resultó ser un PDF se
+    # descarga como «contrato.exe.pdf», no como ejecutable.
+    mostrado = sanear_nombre(nombre) if nombre else f"documento{extension}"
+    if not mostrado.lower().endswith(extension) and not (
+            extension == ".jpg" and mostrado.lower().endswith(".jpeg")):
+        mostrado = f"{mostrado}{extension}"
+    return {
+        "stored_path": os.path.join("expedientes", str(int(property_id)), nombre_disco),
+        "file_name": mostrado,
+        "content_type": content_type,
+        "bytes": len(datos),
+        "sha256": hashlib.sha256(datos).hexdigest(),
+    }
+
+
 def ruta_absoluta(stored_path: str) -> str:
     """Ruta en disco de un comprobante, comprobando que no se sale de sitio.
 

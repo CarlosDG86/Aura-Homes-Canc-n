@@ -83,6 +83,14 @@ R_IA = "r_ia"              # conversación con el asistente
 R_CONFIRMAR = "r_confirmar"
 EMERGENCIA = "emergencia"  # ticket ya creado; lo que llegue se le añade
 M_ESCRIBIR = "m_escribir"  # mensaje al propietario
+# Expediente compartido (MODULO_DOCUMENTOS.md §5)
+D_QUE = "d_que"              # llegó un archivo: ¿guardar, reportar o cancelar?
+D_CASA = "d_casa"            # propietario con varias casas: ¿en cuál?
+D_CATEGORIA = "d_categoria"  # ¿qué tipo de documento es?
+D_CONFIRMAR = "d_confirmar"
+
+ESTADOS_DOC = {D_QUE, D_CASA, D_CATEGORIA, D_CONFIRMAR}
+ESTADOS_REPORTE = {R_QUE, R_DONDE, R_FOTOS, R_IA, R_CONFIRMAR, EMERGENCIA}
 
 # Botones. Títulos de 20 caracteres como máximo (límite de Meta): por eso
 # «Escribir al dueño» y no «Escribir al propietario», que tiene 23.
@@ -93,12 +101,24 @@ B_CREAR = ("r_crear", "Crear ticket")
 B_CANCELAR = ("r_cancelar", "Cancelar")
 B_PENDIENTES = ("o_pendientes", "Pendientes")
 B_AYUDA = ("o_ayuda", "Ayuda")
+# «Guardar en documentos» (la redacción de la especificación) tiene 21
+# caracteres y Meta admite 20: de ahí «Guardar documento».
+B_D_GUARDAR = ("d_guardar", "Guardar documento")
+B_D_REPORTAR = ("d_reportar", "Reportar problema")
+B_D_CONFIRMAR = ("d_confirmar", "Guardar")
 
 MENU_INQUILINO = [B_REPORTAR, B_TICKETS, B_MENSAJE]
 MENU_PROPIETARIO = [B_PENDIENTES, B_AYUDA]
 
-TIPOS_NO_SOPORTADOS = {"audio", "voice", "document", "video", "sticker",
+# `document` ya no está aquí: un PDF se ofrece para el expediente. Lo que
+# llegue como documento y no sea PDF, JPG o PNG recibe su propia respuesta.
+TIPOS_NO_SOPORTADOS = {"audio", "voice", "video", "sticker",
                        "location", "contacts", "unsupported"}
+
+#: Lo que se acepta como documento por WhatsApp, según el tipo que declara
+#: Meta. Es solo el primer filtro, para contestar en el acto: lo que decide es
+#: el sniff por bytes de `docstore.validar_expediente`.
+MIMES_DOC = {"application/pdf", "image/jpeg", "image/png"}
 
 FOLIO_RE = re.compile(r"^\s*(TCK-\d{4}-\d{4,})\b[\s:,.-]*(.*)$", re.IGNORECASE | re.DOTALL)
 
@@ -108,7 +128,14 @@ FOLIO_RE = re.compile(r"^\s*(TCK-\d{4}-\d{4,})\b[\s:,.-]*(.*)$", re.IGNORECASE |
 T_GENERICO = ("Hola. Este número es el canal de mantenimiento de Aura Homes para "
               "inquilinos y propietarios registrados. Para usarlo, vincula tu teléfono "
               "desde «Mis datos» en la plataforma.")
-T_NO_SOPORTADO = ("Por ahora solo puedo leer texto y fotos. ¿Me lo escribes, por favor?")
+T_NO_SOPORTADO = ("Por ahora solo puedo leer texto, fotos y PDF. ¿Me lo escribes, por favor?")
+T_DOC_TIPO_NO = ("Solo puedo guardar PDF, JPG o PNG. Word, Excel y ZIP quedan fuera a "
+                 "propósito, porque pueden llevar macros.")
+T_DOC_EN_REPORTE = ("Lo puedo guardar en tus documentos al terminar el reporte: mándamelo otra "
+                    "vez cuando terminemos.")
+T_DOC_OCUPADO = ("Termina primero con el archivo anterior, o escribe CANCELAR para "
+                 "dejarlo sin guardar.")
+T_DOC_CANCELADO = "Listo, no guardé nada. ¿Algo más?"
 T_ERROR = "Perdón, algo falló de nuestro lado. Inténtalo de nuevo en un momento."
 T_CADUCADA = "Retomamos desde el principio: la conversación anterior se cerró por inactividad."
 T_SIN_ARRENDAMIENTO = ("No encontré un arrendamiento activo a tu nombre. Si crees que es un "
@@ -185,6 +212,8 @@ class Entrada:
     boton_id: Optional[str] = None
     media_id: Optional[str] = None
     contexto_id: Optional[str] = None
+    mime: str = ""
+    nombre_archivo: str = ""
 
     @classmethod
     def de_meta(cls, msg: dict, telefono: str) -> "Entrada":
@@ -207,6 +236,13 @@ class Entrada:
             img = msg.get("image") or {}
             e.media_id = img.get("id")
             e.texto = img.get("caption") or ""
+            e.mime = str(img.get("mime_type") or "")
+        elif tipo == "document":
+            doc = msg.get("document") or {}
+            e.media_id = doc.get("id")
+            e.texto = doc.get("caption") or ""
+            e.mime = str(doc.get("mime_type") or "")
+            e.nombre_archivo = str(doc.get("filename") or "")[:200]
         return e
 
 
@@ -235,6 +271,13 @@ class Turno:
         return cliente.enviar_botones(self.db, self.entrada.telefono, t, botones,
                                       user_id=getattr(self.user, "id", None), **kw)
 
+    def lista(self, t: str, boton: str, filas, **kw):
+        if self.avisos:
+            t = "\n\n".join(self.avisos + [t])
+            self.avisos = []
+        return cliente.enviar_lista(self.db, self.entrada.telefono, t, boton, filas,
+                                    user_id=getattr(self.user, "id", None), **kw)
+
     # Estado de la conversación
     @property
     def estado(self) -> str:
@@ -259,6 +302,7 @@ class Turno:
 
 def procesar_payload(db, payload: dict) -> int:
     """Procesa un cuerpo de webhook de Meta. Devuelve cuántos mensajes atendió."""
+    purgar_abandonadas(db)
     atendidos = 0
     if not isinstance(payload, dict):
         log.warning("Webhook de WhatsApp con cuerpo que no es un objeto; se descarta.")
@@ -336,7 +380,8 @@ def procesar_mensaje(db, msg: dict) -> bool:
         meta["cita"] = e.contexto_id
     fila = WhatsAppMessage(
         direction="in", wa_message_id=wa_id, phone_e164=telefono, kind=e.tipo,
-        body=(e.texto or ("[foto]" if e.tipo == "image" else f"[{e.tipo}]")) if is_mock() else None,
+        body=(e.texto or {"image": "[foto]", "document": "[documento]"}.get(e.tipo, f"[{e.tipo}]"))
+        if is_mock() else None,
         meta=json.dumps(meta) if meta else None, status="recibido", created_at=_ahora())
     db.add(fila)
     try:
@@ -469,11 +514,14 @@ def _conversacion(t: Turno, reiniciar: bool = False) -> None:
     caducada = (conv.state != MENU and conv.updated_at is not None
                 and conv.updated_at < _ahora() - timedelta(minutes=CADUCIDAD_MIN))
     # Un teléfono que cambió de dueño no hereda la conversación del anterior.
-    if reiniciar or caducada or conv.user_id != t.user.id:
+    # Caducada por la purga (`purgar_abandonadas`): ya está en el menú y sin
+    # archivos, pero la persona igual merece saber por qué no sigue donde iba.
+    purgada = conv.state == MENU and bool(t.datos.get(MARCA_CADUCADA))
+    if reiniciar or caducada or purgada or conv.user_id != t.user.id:
         _descartar_fotos(t.datos)
         conv.user_id = t.user.id
         t.guardar(MENU, {})
-        if caducada and not reiniciar:
+        if (caducada or purgada) and not reiniciar:
             t.avisos.append(T_CADUCADA)
 
 
@@ -595,9 +643,21 @@ def _propietario(t: Turno) -> None:
     if e.tipo in TIPOS_NO_SOPORTADOS:
         t.texto(T_NO_SOPORTADO, kind="no_soportado")
         return
-    if e.tipo == "image":
-        t.texto("Las fotos de un reporte se suben desde la plataforma, en la ficha del reporte. "
-                "Por aquí puedo recibir tus respuestas en texto.", kind="no_soportado")
+    # Expediente compartido: un archivo que llega se ofrece para guardarlo.
+    # El propietario no reporta problemas por aquí, así que no hay más opción.
+    if t.estado in ESTADOS_DOC:
+        orden = e.boton_id or _norm(e.texto)
+        if orden in PALABRAS_CANCELAR or orden == B_CANCELAR[0] or orden in ("menu", "menú",
+                                                                              "inicio"):
+            _cancelar_documento(t)
+        else:
+            _paso_documento(t)
+        return
+    if e.tipo in ("image", "document"):
+        _ofrecer_documento(t)
+        return
+    if e.boton_id and e.boton_id.startswith("d_"):
+        _menu(t, "Esa opción ya no está vigente. Si quieres guardar un archivo, mándamelo otra vez.")
         return
 
     if e.contexto_id and e.texto.strip() and not e.boton_id:
@@ -684,6 +744,9 @@ def _inquilino(t: Turno) -> None:
 
     # Botones y palabras que valen en cualquier punto de la conversación.
     if orden in PALABRAS_CANCELAR or orden == B_CANCELAR[0]:
+        if t.estado in ESTADOS_DOC:
+            _cancelar_documento(t)
+            return
         en_curso = t.estado != MENU
         _descartar_fotos(t.datos)
         t.guardar(MENU, {})
@@ -719,6 +782,15 @@ def _inquilino(t: Turno) -> None:
         return
 
     estado = t.estado
+    if estado in ESTADOS_DOC:
+        _paso_documento(t)
+        return
+    if e.tipo == "document" and estado in ESTADOS_REPORTE:
+        # Las fotos dentro de un reporte siguen yendo al reporte; un PDF no
+        # pinta nada en un ticket y tampoco se pierde en silencio.
+        t.texto(T_DOC_EN_REPORTE, kind="pregunta")
+        return
+
     if estado == R_QUE:
         _paso_que(t)
     elif estado == R_DONDE:
@@ -756,7 +828,16 @@ def _desde_menu(t: Turno) -> None:
     """
     e = t.entrada
     if e.tipo == "image":
-        _iniciar_reporte(t)
+        # Una foto puede ser un problema o un documento (un recibo, una INE).
+        # Si el pie de foto ya delata una emergencia no se pregunta nada: la
+        # seguridad va antes que el expediente.
+        if _emergencia_en_palabras(e.texto):
+            _iniciar_reporte(t)
+            return
+        _ofrecer_documento(t)
+        return
+    if e.tipo == "document":
+        _ofrecer_documento(t)
         return
     if _emergencia_en_palabras(e.texto):
         _iniciar_reporte(t)
@@ -787,6 +868,9 @@ def _mis_tickets(t: Turno) -> None:
     abiertos = (scoped_tickets(t.db, t.user)
                 .filter(MaintenanceTicket.status != TicketStatusEnum.resolved)
                 .order_by(MaintenanceTicket.id.desc()).limit(5).all())
+    # Un botón del menú pulsado a media conversación la abandona: lo apartado
+    # (fotos de un reporte, un documento) se borra igual que al cancelar.
+    _descartar_fotos(t.datos)
     t.guardar(MENU, {})
     if not abiertos:
         t.botones("No tienes reportes abiertos.", MENU_INQUILINO, kind="mis_tickets")
@@ -796,6 +880,8 @@ def _mis_tickets(t: Turno) -> None:
 
 
 def _iniciar_mensaje(t: Turno) -> None:
+    # Igual que en «Mis tickets»: lo apartado en el flujo anterior se borra.
+    _descartar_fotos(t.datos)
     lease = _arrendamiento(t)
     owner = owner_of_property(t.db, lease.property_id) if lease else None
     if owner is None:
@@ -864,6 +950,82 @@ def _purgar_espera_vieja() -> None:
             pass
 
 
+#: Marca que deja la purga en una conversación que cerró por inactividad.
+MARCA_CADUCADA = "_caducada"
+
+#: La purga oportunista corre como mucho una vez por minuto: cada webhook la
+#: intenta, y con un lote de mensajes no tiene sentido recorrer la carpeta
+#: diez veces seguidas.
+PURGA_CADA_S = 60
+_ULTIMA_PURGA = {"t": 0.0}
+
+
+def purgar_abandonadas(db, forzar: bool = False) -> int:
+    """Cierra conversaciones caducadas y borra lo que dejaron en espera.
+
+    Sin esto, la caducidad de 30 minutos solo se aplicaba cuando ESE mismo
+    teléfono volvía a escribir, y la carpeta de espera solo se purgaba al
+    apartar otro archivo: quien manda su INE y nunca vuelve dejaba la INE en
+    disco para siempre. Corre al arrancar (`main.on_startup`) y, como mucho
+    una vez por minuto, en cada webhook. Nunca lanza: es limpieza, no puede
+    tumbar la atención de un mensaje.
+
+    Borra un archivo en espera si:
+    - pertenece a una conversación caducada (se cierra aquí mismo), o
+    - nadie lo referencia y tiene más de 30 minutos (huérfano de un camino
+      que no lo limpió), o
+    - tiene más de un día, pase lo que pase.
+
+    Devuelve cuántos archivos borró.
+    """
+    import time
+
+    ahora_s = time.time()
+    if not forzar and ahora_s - _ULTIMA_PURGA["t"] < PURGA_CADA_S:
+        return 0
+    _ULTIMA_PURGA["t"] = ahora_s
+    try:
+        limite = _ahora() - timedelta(minutes=CADUCIDAD_MIN)
+        vivas = set()
+        for conv in (db.query(WhatsAppConversation)
+                     .filter(WhatsAppConversation.state != MENU).all()):
+            try:
+                datos = json.loads(conv.data or "{}")
+            except ValueError:
+                datos = {}
+            if conv.updated_at is not None and conv.updated_at < limite:
+                _descartar_fotos(datos)
+                conv.state = MENU
+                conv.data = json.dumps({MARCA_CADUCADA: 1})
+                continue
+            vivas.update(os.path.basename(str(n)) for n in (datos.get("fotos") or []))
+            if datos.get("archivo"):
+                vivas.add(os.path.basename(str(datos["archivo"])))
+        db.commit()
+
+        borrados = 0
+        carpeta = _carpeta_espera()
+        huerfano_s = ahora_s - CADUCIDAD_MIN * 60
+        viejo_s = ahora_s - _ESPERA_MAX_S
+        for nombre in os.listdir(carpeta):
+            ruta = os.path.join(carpeta, nombre)
+            try:
+                mtime = os.path.getmtime(ruta)
+                if mtime < viejo_s or (nombre not in vivas and mtime < huerfano_s):
+                    os.remove(ruta)
+                    borrados += 1
+            except OSError:
+                pass
+        return borrados
+    except Exception:  # noqa: BLE001
+        log.exception("Purga de conversaciones de WhatsApp fallida")
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return 0
+
+
 def _guardar_foto_en_espera(t: Turno, datos: dict) -> Optional[str]:
     """Descarga, valida y aparta una foto. Devuelve un texto de error o `None`."""
     from fastapi import HTTPException
@@ -899,10 +1061,18 @@ def _fotos_en_espera(datos: dict) -> List[bytes]:
 
 
 def _descartar_fotos(datos: dict) -> None:
-    """Borra las fotos en espera. No son un registro: el ticket nunca nació."""
-    for nombre in (datos or {}).get("fotos") or []:
+    """Borra las fotos y el documento en espera.
+
+    No son un registro: el ticket o el documento nunca nacieron. Lo llaman
+    cancelar, «menú», la caducidad y el cambio de dueño del teléfono, así que
+    un archivo apartado para el expediente se va por el mismo camino.
+    """
+    nombres = list((datos or {}).get("fotos") or [])
+    if (datos or {}).get("archivo"):
+        nombres.append(datos["archivo"])
+    for nombre in nombres:
         try:
-            os.remove(os.path.join(_carpeta_espera(), os.path.basename(nombre)))
+            os.remove(os.path.join(_carpeta_espera(), os.path.basename(str(nombre))))
         except OSError:
             pass
 
@@ -1353,3 +1523,312 @@ def _paso_ia(t: Turno) -> None:
     historial.append({"role": "assistant", "content": pregunta})
     t.guardar(R_IA, datos)
     t.texto(pregunta, kind="pregunta")
+
+
+# --- Expediente compartido (MODULO_DOCUMENTOS.md §5) -------------------------
+#
+# Un archivo que llega con la conversación en el menú se descarga y se valida
+# EN EL ACTO (tamaño y tipo por bytes) y se aparta en la carpeta de espera,
+# igual que las fotos de un reporte: así quien manda un Word de 8 MB lo sabe
+# antes de elegir categoría, y no después de confirmar. Las imágenes se
+# apartan ya sin metadatos (`docstore.validar_expediente`).
+#
+# La casa nunca sale de lo que escriba la persona: del arrendamiento activo
+# del inquilino, o de una casa del propietario elegida de una lista armada con
+# `scoping` y vuelta a comprobar al guardar.
+
+MAX_CASAS_LISTA = 10  # filas de un mensaje de lista de Meta
+
+
+def _apartar_archivo(t: Turno):
+    """Descarga, valida y aparta el archivo recibido. `(error, nombre_en_espera)`."""
+    from fastapi import HTTPException
+
+    from .. import docstore
+
+    try:
+        crudo, _mime = cliente.descargar_media(t.entrada.media_id or "",
+                                               max_bytes=docstore.MAX_DOC_BYTES)
+        tipo, limpio = docstore.validar_expediente(crudo)
+    except cliente.MediaNoDisponible:
+        mb = docstore.MAX_DOC_BYTES // (1024 * 1024)
+        return (f"No pude recibir el archivo. Recuerda que el máximo es {mb} MB. "
+                "¿Me lo mandas otra vez?"), None
+    except HTTPException as exc:
+        return f"No puedo guardar ese archivo: {exc.detail}", None
+    _purgar_espera_vieja()
+    nombre = f"{uuid.uuid4().hex}.doc-{tipo}"
+    with open(os.path.join(_carpeta_espera(), nombre), "wb") as fh:
+        fh.write(limpio)
+    return None, nombre
+
+
+def _ofrecer_documento(t: Turno) -> None:
+    """Llegó una foto o un PDF con la conversación en el menú."""
+    e = t.entrada
+    es_foto = e.tipo == "image"
+    inquilino = _rol(t.user) != "owner"
+    if e.tipo == "document" and e.mime.split(";")[0].strip().lower() not in MIMES_DOC:
+        t.texto(T_DOC_TIPO_NO, kind="no_soportado")
+        return
+    if inquilino and _arrendamiento(t) is None:
+        t.guardar(MENU, {})
+        t.texto(T_SIN_ARRENDAMIENTO, kind="sin_arrendamiento")
+        return
+    error, apartado = _apartar_archivo(t)
+    if error:
+        if es_foto and inquilino:
+            # No sirve como documento (un WEBP, por ejemplo), pero puede ser
+            # la foto de un problema: se toma como antes de este módulo.
+            _iniciar_reporte(t)
+            return
+        t.texto(error, kind="pregunta")
+        return
+    datos = {
+        "archivo": apartado,
+        "media_id": e.media_id,
+        "nombre": e.nombre_archivo or ("foto-whatsapp" if es_foto else "documento"),
+        "foto": es_foto,
+        "pie": (e.texto or "")[:1000],
+    }
+    t.guardar(D_QUE, datos)
+    _preguntar_que_hago(t, datos)
+
+
+def _preguntar_que_hago(t: Turno, datos: dict, encabezado: Optional[str] = None) -> None:
+    inquilino = _rol(t.user) != "owner"
+    if datos.get("foto") and inquilino:
+        texto = "Recibí tu foto. ¿Qué hago con ella?"
+        botones = [B_D_GUARDAR, B_D_REPORTAR, B_CANCELAR]
+    else:
+        que = "tu foto" if datos.get("foto") else f"«{datos.get('nombre')}»"
+        texto = f"Recibí {que}. ¿Lo guardo en los documentos de la casa?"
+        botones = [B_D_GUARDAR, B_CANCELAR]
+    if encabezado:
+        texto = f"{encabezado}\n\n{texto}"
+    t.botones(texto, botones, kind="pregunta")
+
+
+def _cancelar_documento(t: Turno) -> None:
+    _descartar_fotos(t.datos)
+    t.guardar(MENU, {})
+    _menu(t, T_DOC_CANCELADO)
+
+
+def _paso_documento(t: Turno) -> None:
+    e, datos, estado = t.entrada, t.datos, t.estado
+    orden = e.boton_id or _norm(e.texto)
+    if e.tipo in ("image", "document"):
+        t.texto(T_DOC_OCUPADO, kind="pregunta")
+        return
+    if (_rol(t.user) != "owner" and e.tipo == "text" and not e.boton_id
+            and _emergencia_en_palabras(e.texto)):
+        # «huele a gas» a media pregunta de categoría no puede recibir
+        # «elige el tipo de la lista»: se deja el archivo y se reporta.
+        _descartar_fotos(datos)
+        t.guardar(MENU, {})
+        _iniciar_reporte(t)
+        return
+    if estado == D_QUE:
+        if orden in (B_D_GUARDAR[0], "guardar", "guardar documento", "1"):
+            _documento_elegir_casa(t, datos)
+        elif (orden in (B_D_REPORTAR[0], "reportar", "reportar problema", "2")
+              and datos.get("foto") and _rol(t.user) != "owner"):
+            _documento_a_reporte(t, datos)
+        else:
+            _preguntar_que_hago(t, datos, "Elige una opción, o escribe CANCELAR.")
+    elif estado == D_CASA:
+        candidatas = {f"d_casa_{p.id}": p for p in _casas_candidatas(t)}
+        prop = candidatas.get(e.boton_id or "")
+        if prop is None:
+            _pedir_casa(t, datos, list(candidatas.values()),
+                        "Elige la casa de la lista, o escribe CANCELAR.")
+            return
+        datos["property_id"] = prop.id
+        t.guardar(D_CATEGORIA, datos)
+        _pedir_categoria(t)
+    elif estado == D_CATEGORIA:
+        clave = _categoria_elegida(e)
+        if clave is None:
+            _pedir_categoria(t, "Elige el tipo de la lista, o escribe CANCELAR.")
+            return
+        datos["categoria"] = clave
+        t.guardar(D_CONFIRMAR, datos)
+        _pedir_confirmacion(t, datos)
+    elif estado == D_CONFIRMAR:
+        if orden == B_D_CONFIRMAR[0] or orden in PALABRAS_SI or orden == "guardar":
+            _documento_guardar(t, datos)
+        else:
+            _pedir_confirmacion(t, datos, "Toca «Guardar», o escribe CANCELAR.")
+
+
+def _documento_a_reporte(t: Turno, datos: dict) -> None:
+    """La foto era un problema de la casa: se lleva al reporte como antes.
+
+    Se re-presenta la entrada como la foto original (mismo `media_id`, mismo
+    pie) para que el reporte arranque exactamente igual que si la foto hubiera
+    llegado sin pregunta de por medio: un solo camino, no dos.
+    """
+    e = t.entrada
+    _descartar_fotos(datos)
+    t.guardar(MENU, {})
+    e.tipo, e.media_id, e.texto, e.boton_id = "image", datos.get("media_id"), datos.get("pie") or "", None
+    _iniciar_reporte(t)
+
+
+def _casas_candidatas(t: Turno) -> List[Property]:
+    """Casas del propietario con un arrendamiento activo, por `scoping`.
+
+    Solo esas: el expediente se comparte con un inquilino, y por WhatsApp no
+    hay forma de ver a quién le llega. Para una casa vacía está la web.
+    """
+    from ..scoping import owned_properties
+
+    con_inquilino = {pid for (pid,) in scoped_leases(t.db, t.user)
+                     .filter(Lease.status == LeaseStatusEnum.active)
+                     .with_entities(Lease.property_id).all()}
+    if not con_inquilino:
+        return []
+    return (owned_properties(t.db, t.user)
+            .filter(Property.id.in_(con_inquilino))
+            .order_by(Property.title, Property.id).all())
+
+
+def _titulo_fila(texto: str) -> str:
+    texto = (texto or "").strip() or "Casa"
+    return texto if len(texto) <= cliente.MAX_TITULO_FILA else texto[:cliente.MAX_TITULO_FILA - 1] + "…"
+
+
+def _documento_elegir_casa(t: Turno, datos: dict) -> None:
+    if _rol(t.user) != "owner":
+        lease = _arrendamiento(t)
+        if lease is None:
+            _descartar_fotos(datos)
+            t.guardar(MENU, {})
+            t.texto(T_SIN_ARRENDAMIENTO, kind="sin_arrendamiento")
+            return
+        datos["property_id"] = lease.property_id
+        t.guardar(D_CATEGORIA, datos)
+        _pedir_categoria(t)
+        return
+    casas = _casas_candidatas(t)
+    if not casas:
+        _descartar_fotos(datos)
+        t.guardar(MENU, {})
+        _menu(t, "Ninguna de tus casas tiene un inquilino con arrendamiento activo. Para "
+                 "guardar el archivo en el expediente de una casa, súbelo desde «Documentos» "
+                 "en la plataforma.")
+        return
+    if len(casas) > MAX_CASAS_LISTA:
+        _descartar_fotos(datos)
+        t.guardar(MENU, {})
+        _menu(t, f"Tienes más de {MAX_CASAS_LISTA} casas con inquilino y por aquí solo puedo "
+                 "mostrarte diez. Súbelo desde «Documentos» en la plataforma, donde eliges "
+                 "la casa.")
+        return
+    if len(casas) == 1:
+        datos["property_id"] = casas[0].id
+        t.guardar(D_CATEGORIA, datos)
+        _pedir_categoria(t, f"Lo guardo en {casas[0].title}.")
+        return
+    t.guardar(D_CASA, datos)
+    _pedir_casa(t, datos, casas)
+
+
+def _pedir_casa(t: Turno, datos: dict, casas: List[Property],
+                encabezado: Optional[str] = None) -> None:
+    if not casas:
+        _descartar_fotos(datos)
+        t.guardar(MENU, {})
+        _menu(t, "Ya no encuentro una casa tuya con inquilino activo. No guardé nada.")
+        return
+    texto = "¿En qué casa lo guardo?"
+    if encabezado:
+        texto = f"{encabezado}\n\n{texto}"
+    t.lista(texto, "Elegir casa",
+            [(f"d_casa_{p.id}", _titulo_fila(p.title)) for p in casas[:MAX_CASAS_LISTA]],
+            kind="pregunta")
+
+
+def _pedir_categoria(t: Turno, encabezado: Optional[str] = None) -> None:
+    from .. import documentos_servicio as servicio
+
+    texto = "¿Qué tipo de documento es?"
+    if encabezado:
+        texto = f"{encabezado}\n\n{texto}"
+    t.lista(texto, "Elegir tipo",
+            [(f"d_cat_{clave}", nombre) for clave, nombre in servicio.CATEGORIAS.items()],
+            kind="pregunta")
+
+
+def _categoria_elegida(e: Entrada) -> Optional[str]:
+    """La categoría tocada en la lista o, por cortesía, escrita a mano."""
+    from .. import documentos_servicio as servicio
+
+    if e.boton_id and e.boton_id.startswith("d_cat_"):
+        clave = e.boton_id[len("d_cat_"):]
+        return clave if clave in servicio.CATEGORIAS else None
+    escrito = _norm(e.texto)
+    for clave, nombre in servicio.CATEGORIAS.items():
+        if escrito in (clave, _norm(nombre)):
+            return clave
+    return None
+
+
+def _pedir_confirmacion(t: Turno, datos: dict, encabezado: Optional[str] = None) -> None:
+    from .. import documentos_servicio as servicio
+
+    prop = t.db.get(Property, datos.get("property_id"))
+    que = "la foto" if datos.get("foto") else f"«{datos.get('nombre')}»"
+    texto = (f"Voy a guardar {que} como «{servicio.etiqueta_categoria(datos.get('categoria'))}» "
+             f"en los documentos de {prop.title if prop else 'la casa'}. Lo verán tú y "
+             f"{'tu inquilino' if _rol(t.user) == 'owner' else 'tu propietario'}. ¿Lo guardo?")
+    if encabezado:
+        texto = f"{encabezado}\n\n{texto}"
+    t.botones(texto, [B_D_CONFIRMAR, B_CANCELAR], kind="confirmar")
+
+
+def _casa_para_guardar(t: Turno, datos: dict) -> Optional[Property]:
+    """Vuelve a comprobar la casa al guardar: entre la lista y el «Guardar»
+    pudo terminar el arrendamiento o cambiar la casa de dueño."""
+    pid = datos.get("property_id")
+    if _rol(t.user) == "owner":
+        return next((p for p in _casas_candidatas(t) if p.id == pid), None)
+    lease = _arrendamiento(t)
+    if lease is None or lease.property_id != pid:
+        return None
+    return t.db.get(Property, lease.property_id)
+
+
+def _documento_guardar(t: Turno, datos: dict) -> None:
+    from fastapi import HTTPException
+
+    from .. import documentos_servicio as servicio
+
+    prop = _casa_para_guardar(t, datos)
+    if prop is None:
+        _descartar_fotos(datos)
+        t.guardar(MENU, {})
+        _menu(t, "Ya no puedo guardar documentos en esa casa. No guardé nada.")
+        return
+    ruta = os.path.join(_carpeta_espera(), os.path.basename(str(datos.get("archivo") or "")))
+    if not datos.get("archivo") or not os.path.exists(ruta):
+        t.guardar(MENU, {})
+        _menu(t, "Ya no tengo el archivo. ¿Me lo mandas otra vez?")
+        return
+    with open(ruta, "rb") as fh:
+        contenido = fh.read()
+    try:
+        doc = servicio.guardar(t.db, user=t.user, prop=prop, categoria=datos.get("categoria"),
+                               datos=contenido, nombre=datos.get("nombre"), source="whatsapp")
+    except HTTPException as exc:
+        _descartar_fotos(datos)
+        t.guardar(MENU, {})
+        _menu(t, f"No pude guardarlo: {exc.detail}")
+        return
+    _descartar_fotos(datos)
+    t.fila.object_type, t.fila.object_id = "shared_document", doc.id
+    t.guardar(MENU, {})
+    otra = "Tu inquilino" if _rol(t.user) == "owner" else "Tu propietario"
+    _menu(t, f"Listo, guardé «{doc.file_name}» ({servicio.etiqueta_categoria(doc.category)}) en "
+             f"los documentos de {prop.title}. {otra} ya puede verlo en la plataforma.")

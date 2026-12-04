@@ -1,0 +1,91 @@
+{% extends "base.html" %}
+{% block title %}Documentos — Aura Homes Cancún{% endblock %}
+{% block content %}
+<h1 class="page-title">Documentos</h1>
+<p class="muted">El expediente de cada casa, compartido con tu inquilino: los dos lo ven y los dos pueden subir. Tus comprobantes fiscales NO están aquí; siguen siendo solo tuyos.</p>
+
+{% if flash %}
+<div class="alert alert-{{ 'error' if flash.kind == 'error' else 'success' }}">{{ flash.message }}</div>
+{% endif %}
+{% if mock_mode %}
+<div class="alert alert-warning">Modo pruebas: sube solo archivos de prueba. Nada de identificaciones ni comprobantes reales.</div>
+{% endif %}
+
+{% if not props %}
+<div class="card"><p class="muted">Todavía no tienes casas registradas.</p></div>
+{% else %}
+<section class="card">
+  <h2>Subir un documento</h2>
+  <form method="post" action="/owner/documentos" enctype="multipart/form-data" class="form-grid">
+    {{ csrf_input(request) }}
+    <label>Casa
+      <select name="property_id" required>
+        {% for p in props %}<option value="{{ p.id }}"{% if propiedad == p.id|string %} selected{% endif %}>{{ p.title }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Tipo de documento
+      <select name="category" required>
+        {% for clave, nombre in categorias.items() %}<option value="{{ clave }}">{{ nombre }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Archivo (PDF, JPG o PNG, hasta {{ max_mb }} MB)
+      <input type="file" name="archivo" accept="application/pdf,image/jpeg,image/png" required>
+    </label>
+    <div class="form-actions"><button class="btn btn-primary" type="submit">Subir</button></div>
+  </form>
+</section>
+
+<section class="card">
+  <form method="get" action="/owner/documentos" class="filters">
+    <label>Casa
+      <select name="propiedad">
+        <option value="">Todas</option>
+        {% for p in props %}<option value="{{ p.id }}"{% if propiedad == p.id|string %} selected{% endif %}>{{ p.title }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="checkbox-field"><input type="checkbox" name="retirados" value="1"{% if retirados %} checked{% endif %}> Ver también los retirados</label>
+    <button class="btn" type="submit">Filtrar</button>
+  </form>
+
+  {% if not docs %}
+    <p class="muted">No hay documentos{% if propiedad %} en esta casa{% endif %}.</p>
+  {% else %}
+  <table>
+    <thead><tr><th>Casa</th><th>Tipo</th><th>Archivo</th><th>Subió</th><th>Fecha</th><th></th></tr></thead>
+    <tbody>
+      {% for d in docs %}
+      <tr>
+        <td>{{ prop_names.get(d.property_id, '—') }}</td>
+        <td>{{ etiqueta(d.category) }}</td>
+        <td>
+          {% if d.withdrawn_at %}
+            {{ d.file_name }} <span class="chip chip-alta">retirado</span>
+            <div class="meta">El {{ d.withdrawn_at.strftime('%d/%m/%Y') }} por {{ autores[d.withdrawn_by_user_id].name if d.withdrawn_by_user_id in autores else '—' }}: {{ d.withdrawn_reason }}</div>
+          {% else %}
+            <a href="/owner/documentos/{{ d.id }}/descargar">{{ d.file_name }}</a>
+          {% endif %}
+          {% if d.source == 'whatsapp' %}<span class="chip">WhatsApp</span>{% endif %}
+        </td>
+        <td>{{ autores[d.uploaded_by_user_id].name if d.uploaded_by_user_id in autores else '—' }}</td>
+        <td>{{ d.created_at.strftime('%d/%m/%Y') if d.created_at else '—' }}</td>
+        <td>
+          {% if not d.withdrawn_at %}
+          <details>
+            <summary>Retirar</summary>
+            <form method="post" action="/owner/documentos/{{ d.id }}/retirar" class="inline-form"
+                  data-confirm="¿Retirar este documento? Dejará de verse para los dos; queda constancia de que existió.">
+              {{ csrf_input(request) }}
+              <input name="motivo" required maxlength="300" placeholder="Motivo">
+              <button class="btn btn-sm btn-danger" type="submit">Retirar</button>
+            </form>
+          </details>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}
