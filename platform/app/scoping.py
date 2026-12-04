@@ -120,6 +120,22 @@ def scoped_leases(db: Session, user: User) -> Query:
     return q.filter(Lease.tenant_id == user.id)
 
 
+def active_lease_of(db: Session, user: User) -> Optional[Lease]:
+    """El arrendamiento ACTIVO de un inquilino, con un único criterio.
+
+    Existe porque el bot de WhatsApp y los avisos elegían el arrendamiento
+    cada uno a su manera (uno el más reciente, otro el primero sin orden), y
+    con dos arrendamientos activos un aviso podía nombrar la casa de otra
+    cuenta. Un solo criterio: activo y el más reciente.
+    """
+    if user is None:
+        return None
+    return (scoped_leases(db, user)
+            .filter(Lease.status == LeaseStatusEnum.active)
+            .order_by(Lease.id.desc())
+            .first())
+
+
 def get_scoped_lease_or_404(db: Session, user: User, lease_id: int) -> Lease:
     lease = scoped_leases(db, user).filter(Lease.id == lease_id).first()
     if lease is None:

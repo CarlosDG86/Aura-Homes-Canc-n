@@ -1,0 +1,50 @@
+{# Bloque «WhatsApp» del perfil, compartido por inquilino y propietario.
+   Sin JavaScript ni estilos en línea (CSP estricta). La confirmación de
+   desvincular usa `data-confirm`, que atiende platform.js. #}
+{% if wa is defined and wa and wa.disponible %}
+{% set wa_base = '/inquilino' if user.role.value == 'tenant' else '/owner' %}
+<section class="card">
+  <h2>WhatsApp</h2>
+  {% if wa_aviso is defined and wa_aviso %}<p class="flash flash-ok">{{ wa_aviso }}</p>{% endif %}
+
+  {% if wa.vinculado %}
+    <p>Tu WhatsApp está vinculado: <strong>{{ wa.telefono }}</strong>{% if wa.desde %}, desde el {{ wa.desde.strftime('%d/%m/%Y') }}{% endif %}.</p>
+    {% if user.role.value == 'tenant' %}
+    <p class="hint">Por ahí puedes reportar problemas, ver tus reportes y escribirle a tu propietario. Te avisamos cuando haya novedades en tus reportes.</p>
+    {% else %}
+    <p class="hint">Por ahí te llegan los reportes nuevos, las emergencias y los mensajes de tus inquilinos, y puedes responderlos.</p>
+    {% endif %}
+    <form method="post" action="{{ wa_base }}/whatsapp/desvincular"
+          data-confirm="¿Desvincular tu WhatsApp? Dejarás de recibir avisos por ahí.">
+      {{ csrf_input(request) }}
+      <button class="btn btn-danger" type="submit">Desvincular</button>
+    </form>
+    <p class="hint">También puedes escribir BAJA desde tu teléfono.</p>
+  {% endif %}
+
+  {% if wa.codigo %}
+    <p class="flash flash-ok">Tu código es <strong>{{ wa.codigo }}</strong>. Vence en {{ wa.vigencia_min }} minutos y sirve una sola vez.</p>
+    {% if wa.enlace %}
+      <p><a class="btn btn-primary" href="{{ wa.enlace }}" target="_blank" rel="noopener">Abrir WhatsApp con el código</a></p>
+      <p class="hint">Si el enlace no abre, envía el código tal cual como mensaje al número de la plataforma desde el teléfono que quieres vincular.</p>
+    {% elif wa.simulacion %}
+      <p class="hint">Modo pruebas: el enlace de WhatsApp está desactivado y no sale ningún mensaje. Puedes probar el código en el simulador del administrador, desde un teléfono del rango +52 555 01XX XXXX.</p>
+    {% else %}
+      <p class="hint">El canal de WhatsApp de la plataforma todavía no está activo.</p>
+    {% endif %}
+  {% else %}
+    {% if not wa.vinculado %}
+      <p>Vincula tu WhatsApp para {% if user.role.value == 'tenant' %}reportar problemas y recibir avisos de tus reportes{% else %}recibir al instante los reportes y mensajes de tus inquilinos, y responderlos{% endif %} desde tu teléfono.</p>
+    {% endif %}
+    {% if not wa.numero_configurado %}
+      <p class="hint">El número de WhatsApp de la plataforma todavía no está activo.{% if wa.simulacion %} Mientras tanto, el simulador del administrador funciona con los mismos textos.{% endif %}</p>
+    {% endif %}
+    <form method="post" action="{{ wa_base }}/whatsapp/vincular">
+      {{ csrf_input(request) }}
+      <button class="btn {% if wa.vinculado %}btn-ghost{% else %}btn-primary{% endif %}" type="submit">
+        {% if wa.vinculado %}Vincular otro teléfono{% else %}Vincular WhatsApp{% endif %}
+      </button>
+    </form>
+  {% endif %}
+</section>
+{% endif %}

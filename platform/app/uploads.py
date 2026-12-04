@@ -85,15 +85,17 @@ def resolve_stored_path(stored_path: str) -> str:
     return full
 
 
-def save_ticket_photo(
-    upload: UploadFile, ticket_id: int, uploaded_by_user_id: Optional[int] = None
-) -> dict:
-    """Valida, re-codifica y guarda una foto. Devuelve los datos para `TicketPhoto`.
+def recodificar_foto(raw: bytes) -> Tuple[bytes, int, int]:
+    """Valida y re-codifica una imagen. Devuelve `(jpeg, ancho, alto)`.
+
+    Es el corazón de este módulo y la usan los dos canales: el formulario web
+    (a través de `save_ticket_photo`) y WhatsApp, cuyas fotos llegan como
+    bytes descargados de Meta y no como `UploadFile`. Un solo camino de
+    validación significa que endurecerlo endurece los dos.
 
     Lanza `HTTPException` con un mensaje entendible si el archivo no sirve; el
     inquilino debe poder corregir el problema sin ayuda técnica.
     """
-    raw = upload.file.read(MAX_BYTES + 1)
     if not raw:
         raise HTTPException(status_code=400, detail="El archivo llegó vacío.")
     if len(raw) > MAX_BYTES:
@@ -124,7 +126,19 @@ def save_ticket_photo(
     img.thumbnail((MAX_EDGE_PX, MAX_EDGE_PX), Image.LANCZOS)
     out = io.BytesIO()
     img.save(out, format="JPEG", quality=82, optimize=True)
-    data = out.getvalue()
+    return out.getvalue(), img.width, img.height
+
+
+def save_ticket_photo_bytes(
+    raw: bytes, ticket_id: int, uploaded_by_user_id: Optional[int] = None,
+    original_name: Optional[str] = None,
+) -> dict:
+    """Valida, re-codifica y guarda una foto que llegó como bytes.
+
+    Devuelve los datos para `TicketPhoto`. Misma validación, re-codificación
+    y borrado de EXIF que el formulario web: ver `recodificar_foto`.
+    """
+    data, width, height = recodificar_foto(raw)
 
     directory = _ticket_dir(ticket_id)
     os.makedirs(directory, exist_ok=True)
@@ -134,15 +148,29 @@ def save_ticket_photo(
 
     return {
         "stored_path": os.path.join("tickets", str(ticket_id), filename).replace("\\", "/"),
-        "original_name": (upload.filename or "")[:200] or None,
+        "original_name": (original_name or "")[:200] or None,
         "content_type": "image/jpeg",
         "bytes": len(data),
-        "width": img.width,
-        "height": img.height,
+        "width": width,
+        "height": height,
         "sha256": hashlib.sha256(data).hexdigest(),
         "uploaded_by_user_id": uploaded_by_user_id,
         "exif_stripped": True,
     }
+
+
+def save_ticket_photo(
+    upload: UploadFile, ticket_id: int, uploaded_by_user_id: Optional[int] = None
+) -> dict:
+    """Valida, re-codifica y guarda una foto del formulario. Devuelve los datos para `TicketPhoto`.
+
+    Se lee un byte más del tope para distinguir «justo en el límite» de
+    «pasado»: sin leerlo, un archivo enorme se truncaría en silencio y se
+    aceptaría como si fuera otro.
+    """
+    raw = upload.file.read(MAX_BYTES + 1)
+    return save_ticket_photo_bytes(raw, ticket_id, uploaded_by_user_id=uploaded_by_user_id,
+                                   original_name=upload.filename)
 
 
 def read_photo_bytes(stored_path: str) -> Tuple[bytes, str]:

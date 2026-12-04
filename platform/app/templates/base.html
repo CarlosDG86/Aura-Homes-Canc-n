@@ -31,9 +31,10 @@
     <nav class="sidebar-nav" aria-label="Navegación principal">
 
       {% if role == 'admin' %}
-        <details class="nav-group"{% if active in ['admin'] %} open{% endif %}>
+        <details class="nav-group"{% if active in ['admin', 'wa-sim'] %} open{% endif %}>
           <summary class="nav-group-title">General</summary>
           <a class="nav-item{% if active == 'admin' %} is-active{% endif %}" href="/admin">Panel</a>
+          {% if mock_mode %}<a class="nav-item{% if active == 'wa-sim' %} is-active{% endif %}" href="/admin/whatsapp/simulador">Simulador de WhatsApp</a>{% endif %}
         </details>
         <details class="nav-group"{% if active in ['site-props', 'site-settings'] %} open{% endif %}>
           <summary class="nav-group-title">Contenido del sitio</summary>

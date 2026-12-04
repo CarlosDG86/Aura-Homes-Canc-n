@@ -77,7 +77,7 @@ notifica al proveedor y mueve el ticket).
 | **Pantalla de reseteo forzado por el admin, con historial** | D-022 | ✅ Hecho (2026-11-04) |
 | **Validar con Finanzas la documentación fiscal del paquete** | D-021 | ⏳ Depende de Finanzas |
 | **Reasignar propietarios a cuenta estándar** | D-020 | ⛔ Detenido: ver el punto 2 de arriba |
-| **Agente de WhatsApp (Fase B)** | Especificación del 29-oct | ⏳ Sin empezar; Fase A no es trabajo de Desarrollo |
+| **Agente de WhatsApp (Fase B)** | D-036 · `docs/whatsapp/FASE_B_AGENTE.md` | ✅ Construido y probado en simulación (2026-12-03; QA: `docs/reports/qa/2026-12-03-whatsapp-fase-b.md`). Pendiente: aprobación del CEO de los textos y de la emergencia sin confirmación. Para operar faltan: número nuevo, Meta Business verificada, plantillas aprobadas, webhook público y Legal (spec §9) |
 
 ---
 

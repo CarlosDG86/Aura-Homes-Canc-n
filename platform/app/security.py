@@ -39,6 +39,12 @@ UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 #: agujero, así que se justifica una por una.
 CSRF_EXEMPT_PATHS = frozenset({
     "/api/health",  # sondeo de salud, sin efectos ni sesión
+    # Webhook de Meta (Fase B · D-036). Lo llama el servidor de Meta, que no
+    # tiene sesión ni puede llevar nuestro token CSRF. No es un agujero: la
+    # ruta no usa cookies ni sesión —no hay nada que un sitio ajeno pueda
+    # aprovechar del navegador de la víctima— y su autenticación es la firma
+    # `X-Hub-Signature-256` con el app secret, que en modo real es obligatoria.
+    "/webhooks/whatsapp",
 })
 
 #: Tope del cuerpo de un envío con archivos, comprobado por `Content-Length`
@@ -691,10 +697,13 @@ def audit(db, request: Request, action: str, actor=None, object_type: str = None
     from .models import AuditLog
 
     try:
+        # Sin petición HTTP (lo que llega por WhatsApp se procesa en segundo
+        # plano) no hay IP del cliente: se deja vacía en vez de inventarla, y
+        # el canal se anota en `meta`.
         db.add(AuditLog(
             actor_user_id=getattr(actor, "id", None),
             actor_role=getattr(getattr(actor, "role", None), "value", None),
-            actor_ip=client_ip(request)[:64],
+            actor_ip=client_ip(request)[:64] if request is not None else None,
             action=action[:80],
             object_type=(object_type or "")[:40] or None,
             object_id=object_id,

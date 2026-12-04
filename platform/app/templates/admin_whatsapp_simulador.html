@@ -1,0 +1,142 @@
+{% extends "base.html" %}
+{% block title %}Simulador de WhatsApp — Aura Homes Cancún{% endblock %}
+{% block content %}
+<h1>Simulador de WhatsApp</h1>
+<p class="muted">
+  Escribe como si fueras un teléfono de prueba y mira la conversación tal como la
+  vería la persona. Es el mismo código que atenderá el número real; aquí solo cambia
+  el transporte: <strong>no sale ningún mensaje</strong>, todo se queda en la bitácora.
+  Sirve para aprobar los textos antes de que exista el número.
+</p>
+
+{% if flash %}
+<div class="alert alert-{{ 'error' if flash.kind == 'error' else 'success' }}">{{ flash.message }}</div>
+{% endif %}
+
+<section class="card">
+  <h2>Teléfono de prueba</h2>
+  <form method="get" action="/admin/whatsapp/simulador" class="inline-form">
+    <label>Teléfono (+52 555 01XX XXXX)
+      <input name="tel" value="{{ tel or tel_crudo }}" list="wa-telefonos" required maxlength="25"
+             placeholder="+52 555 0100 0001">
+    </label>
+    <datalist id="wa-telefonos">
+      {% for p in telefonos %}<option value="{{ p }}">{% endfor %}
+    </datalist>
+    <button class="btn btn-primary" type="submit">Abrir conversación</button>
+  </form>
+  {% if tel_crudo and not tel %}
+    <p class="alert alert-error">Ese no es un teléfono del rango de prueba +52 555 01XX XXXX.</p>
+  {% endif %}
+
+  <h3>Generar un código de vinculación</h3>
+  <p class="hint">Atajo para no iniciar sesión como cada persona. El código se envía después como texto desde el teléfono de prueba.</p>
+  <form method="post" action="/admin/whatsapp/simulador/codigo" class="inline-form">
+    {{ csrf_input(request) }}
+    <input type="hidden" name="tel" value="{{ tel }}">
+    <label>Persona
+      <select name="user_id" required>
+        {% for p in personas %}
+          <option value="{{ p.id }}">{{ p.name }} ({{ 'inquilino' if p.role.value == 'tenant' else 'propietario' }})</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button class="btn" type="submit">Generar código</button>
+  </form>
+</section>
+
+{% if tel %}
+<section class="card">
+  <h2>Conversación con {{ tel }}</h2>
+  <p class="meta">
+    {% if vinculado %}Vinculado a <strong>{{ vinculado.name }}</strong> ({{ 'inquilino' if vinculado.role.value == 'tenant' else 'propietario' }}).
+    {% else %}Este teléfono no está vinculado: recibirá la respuesta genérica hasta que envíe un código.{% endif %}
+  </p>
+
+  {% if not mensajes %}
+    <p class="muted">Todavía no hay mensajes con este teléfono.</p>
+  {% else %}
+  <ul class="timeline">
+    {% for m in mensajes %}
+      {% set f = m.fila %}
+      <li{% if f.direction == 'out' %} class="unread"{% endif %}>
+        <span class="ev">{% if f.direction == 'in' %}Persona{% else %}Plataforma{% endif %} · {{ f.kind or '' }}</span>
+        {% if m.plantilla %}<span class="chip chip-prov">plantilla {{ m.plantilla }}</span>{% endif %}
+        {% if f.object_type %}<span class="chip">{{ f.object_type }} #{{ f.object_id }}</span>{% endif %}
+        {% if m.cita %}<span class="chip">responde citando</span>{% endif %}
+        {% if f.status and f.status not in ['simulado', 'procesado'] %}<span class="chip chip-alta">{{ f.status }}</span>{% endif %}
+        <span class="when">{{ f.created_at.strftime('%d/%m/%Y %H:%M:%S') if f.created_at else '' }}</span>
+        <pre>{{ f.body or '' }}</pre>
+
+        {% if m.botones %}
+        <div class="acciones-fila">
+          {% for b in m.botones %}
+          <form method="post" action="/admin/whatsapp/simulador" class="inline-form">
+            {{ csrf_input(request) }}
+            <input type="hidden" name="tel" value="{{ tel }}">
+            <input type="hidden" name="tipo" value="boton">
+            <input type="hidden" name="boton_id" value="{{ b.id }}">
+            <input type="hidden" name="boton_titulo" value="{{ b.titulo }}">
+            <input type="hidden" name="contexto_id" value="{{ f.wa_message_id or '' }}">
+            <button class="btn btn-sm" type="submit">{{ b.titulo }}</button>
+          </form>
+          {% endfor %}
+        </div>
+        {% endif %}
+
+        {% if f.direction == 'out' and f.object_type and f.wa_message_id %}
+        <details>
+          <summary>Responder citando este mensaje</summary>
+          <form method="post" action="/admin/whatsapp/simulador" class="inline-form">
+            {{ csrf_input(request) }}
+            <input type="hidden" name="tel" value="{{ tel }}">
+            <input type="hidden" name="tipo" value="texto">
+            <input type="hidden" name="contexto_id" value="{{ f.wa_message_id }}">
+            <input name="texto" required maxlength="4096" placeholder="Tu respuesta">
+            <button class="btn btn-sm" type="submit">Enviar</button>
+          </form>
+        </details>
+        {% endif %}
+      </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+<section class="card">
+  <h2>Escribir como {{ tel }}</h2>
+  <form method="post" action="/admin/whatsapp/simulador" class="form-grid">
+    {{ csrf_input(request) }}
+    <input type="hidden" name="tel" value="{{ tel }}">
+    <input type="hidden" name="tipo" value="texto">
+    <label>Mensaje
+      <textarea name="texto" rows="2" required maxlength="4096"></textarea>
+    </label>
+    <div class="form-actions"><button class="btn btn-primary" type="submit">Enviar texto</button></div>
+  </form>
+
+  <form method="post" action="/admin/whatsapp/simulador" enctype="multipart/form-data" class="form-grid">
+    {{ csrf_input(request) }}
+    <input type="hidden" name="tel" value="{{ tel }}">
+    <input type="hidden" name="tipo" value="foto">
+    <label>Foto
+      <input type="file" name="foto" accept="image/jpeg,image/png,image/webp" required>
+    </label>
+    <label>Pie de foto (opcional)
+      <input name="texto" maxlength="1024">
+    </label>
+    <div class="form-actions"><button class="btn" type="submit">Enviar foto</button></div>
+  </form>
+
+  <form method="post" action="/admin/whatsapp/simulador" class="inline-form">
+    {{ csrf_input(request) }}
+    <input type="hidden" name="tel" value="{{ tel }}">
+    <input type="hidden" name="tipo" value="nota_voz">
+    <button class="btn btn-ghost" type="submit">Simular una nota de voz</button>
+  </form>
+  <p class="hint">
+    {% if canal_configurado %}Hay credenciales de Meta en esta máquina, pero en modo pruebas no se usan.{% else %}Sin credenciales de Meta: el canal real está apagado.{% endif %}
+  </p>
+</section>
+{% endif %}
+{% endblock %}

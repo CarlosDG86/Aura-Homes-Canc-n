@@ -406,6 +406,16 @@ def ticket_update(ticket_id: int, request: Request, db: Session = Depends(get_db
                            body=text or "Reabierto"))
     db.commit()
     audit(db, request, f"ticket.{accion}", actor=user, object_type="ticket", object_id=ticket.id)
+
+    # Aviso por WhatsApp al inquilino que reportó (Fase B). Va después del
+    # commit y no puede fallar: el comentario o el cambio ya están guardados.
+    # Asignar personas o proveedores NO se avisa: es una anotación interna.
+    from .. import notificaciones
+
+    if accion == "comentar" and text:
+        notificaciones.notificar_comentario(db, ticket, text, user.id)
+    elif accion in ("en_proceso", "esperar", "resolver", "reabrir"):
+        notificaciones.notificar_cambio_estado(db, ticket, user.id)
     return RedirectResponse(url=f"/owner/tickets/{ticket_id}", status_code=302)
 
 
@@ -613,10 +623,15 @@ def send_message(request: Request, db: Session = Depends(get_db),
     recipient = scoped_users(db, user).filter(User.id == recipient_id).first()
     if recipient is None:
         raise HTTPException(status_code=404, detail="Destinatario no encontrado")
-    db.add(Message(sender_user_id=user.id, recipient_user_id=recipient.id,
-                   subject=(subject or "").strip()[:200] or None, body=body.strip()))
+    m = Message(sender_user_id=user.id, recipient_user_id=recipient.id,
+                subject=(subject or "").strip()[:200] or None, body=body.strip())
+    db.add(m)
     db.commit()
     audit(db, request, "message.sent", actor=user, object_type="user", object_id=recipient.id)
+    # Aviso por WhatsApp si el inquilino tiene vínculo. Nunca falla.
+    from .. import notificaciones
+
+    notificaciones.notificar_mensaje(db, m)
     return RedirectResponse(url="/owner/mensajes", status_code=302)
 
 
@@ -629,7 +644,9 @@ def owner_profile(request: Request, db: Session = Depends(get_db)):
     if resp:
         return resp
     return templates.TemplateResponse(
-        request=request, name="owner_profile.html", context=_ctx(user, active='profile', **_nav_badges(db, user), saved=False)
+        request=request, name="owner_profile.html",
+        context=_ctx(user, active='profile', **_nav_badges(db, user), saved=False,
+                     wa=_wa_perfil(db, user)),
     )
 
 
@@ -649,5 +666,14 @@ def owner_profile_save(request: Request, db: Session = Depends(get_db),
     db.commit()
     audit(db, request, "owner.profile_updated", actor=user, object_type="user", object_id=user.id)
     return templates.TemplateResponse(
-        request=request, name="owner_profile.html", context=_ctx(user, active='profile', **_nav_badges(db, user), saved=True)
+        request=request, name="owner_profile.html",
+        context=_ctx(user, active='profile', **_nav_badges(db, user), saved=True,
+                     wa=_wa_perfil(db, user)),
     )
+
+
+def _wa_perfil(db: Session, user: User, codigo: Optional[str] = None) -> dict:
+    """Estado del vínculo de WhatsApp para el bloque del perfil."""
+    from ..whatsapp.vinculo import contexto_perfil
+
+    return contexto_perfil(db, user, codigo)

@@ -18,7 +18,7 @@ from .db import Base, SessionLocal, engine
 from .routers import (
     acceso, admin, cotizaciones, cuentas_ui, exportacion, fiscal, owner,
     owner_dashboard, owner_portal, pages, payments, proveedores, site_content,
-    tenant,
+    tenant, whatsapp,
 )
 from .mockmode import is_mock, require_legal_clearance_for_live
 from .security import (
@@ -161,6 +161,10 @@ app.include_router(fiscal.router)
 app.include_router(exportacion.router)
 app.include_router(cotizaciones.router)
 app.include_router(cuentas_ui.router)
+# Fase B (D-036): webhook de Meta, vinculación desde el perfil y simulador.
+# Va al final porque importa de `tenant`, `owner_portal` y `pages`. Ninguna de
+# sus rutas comparte prefijo con parámetro con las de arriba.
+app.include_router(whatsapp.router)
 
 
 @app.get("/")

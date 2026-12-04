@@ -1,4 +1,4 @@
-"""Ejecuta las diez suites y devuelve un solo código de salida.
+"""Ejecuta todas las suites (`tests/test_*.py`) y devuelve un solo código de salida.
 
 Cada suite es un guion independiente que crea su propia base desechable y sale
 con 1 si algo falla. Este ejecutor las corre en subprocesos separados a

@@ -50,7 +50,7 @@ from ..models import (
 )
 from ..scoping import owner_of_property, scoped_leases, scoped_tickets
 from ..security import audit, register_template_globals
-from ..uploads import MAX_PHOTOS_PER_TICKET, read_photo_bytes, save_ticket_photo
+from ..uploads import MAX_PHOTOS_PER_TICKET, read_photo_bytes
 from .pages import _current_user_or_none
 
 router = APIRouter(tags=["tenant"], include_in_schema=False)
@@ -193,61 +193,17 @@ def create_ticket(
     # property_id sale del arrendamiento del servidor, NUNCA del formulario
     # (DESIGN.md §11): si viniera del cliente, un inquilino podría abrir
     # tickets en la casa de otro.
-    try:
-        cat = TicketCategoryEnum(category)
-    except ValueError:
-        cat = TicketCategoryEnum.otro
-    try:
-        pri = TicketPriorityEnum(priority)
-    except ValueError:
-        pri = TicketPriorityEnum.media
+    #
+    # Todo lo demás —red de emergencias, folio, historial, fotos, bitácora y
+    # aviso al propietario— vive en `tickets_servicio`, compartido con
+    # WhatsApp para que los dos canales no puedan divergir.
+    from ..tickets_servicio import crear_ticket
 
-    # Red de seguridad: el texto puede delatar una emergencia aunque el
-    # inquilino haya elegido "baja" en el desplegable.
-    from ..ai_agent import apply_emergency_safety_net
-
-    flags = apply_emergency_safety_net(f"{title} {description}", {"priority": pri.value, "is_emergency": False})
-    if flags.get("is_emergency"):
-        pri = TicketPriorityEnum.emergencia
-
-    ticket = MaintenanceTicket(
-        property_id=lease.property_id,
-        lease_id=lease.id,
-        reported_by_user_id=user.id,
-        title=title.strip()[:200],
-        description=(description or "").strip() or None,
-        category=cat,
-        priority=pri,
-        location_in_unit=(location_in_unit or "").strip()[:120] or None,
-        created_via=TicketSourceEnum.form,
-        status=TicketStatusEnum.open,
+    ticket = crear_ticket(
+        db, reporter=user, lease=lease, title=title, description=description,
+        category=category, priority=priority, location_in_unit=location_in_unit,
+        source=TicketSourceEnum.form, fotos_upload=photos, request=request,
     )
-    db.add(ticket)
-    db.commit()
-    db.refresh(ticket)
-    ticket.public_ref = f"TCK-{ticket.created_at.year if ticket.created_at else 2026}-{ticket.id:04d}"
-
-    db.add(TicketEvent(ticket_id=ticket.id, actor_user_id=user.id,
-                       event_type=TicketEventTypeEnum.created, to_status=TicketStatusEnum.open.value,
-                       body=f"Ticket creado por {user.name}"))
-
-    saved = 0
-    for up in photos or []:
-        if not up or not up.filename:
-            continue
-        if saved >= MAX_PHOTOS_PER_TICKET:
-            break
-        meta = save_ticket_photo(up, ticket.id, uploaded_by_user_id=user.id)
-        db.add(TicketPhoto(ticket_id=ticket.id, **meta))
-        saved += 1
-    if saved:
-        db.add(TicketEvent(ticket_id=ticket.id, actor_user_id=user.id,
-                           event_type=TicketEventTypeEnum.photo_added,
-                           body=f"{saved} foto(s) adjuntada(s)"))
-    db.commit()
-
-    audit(db, request, "ticket.created", actor=user, object_type="ticket", object_id=ticket.id,
-          meta=f"priority={pri.value} category={cat.value}")
     return RedirectResponse(url=f"/inquilino/tickets/{ticket.id}", status_code=302)
 
 
@@ -422,10 +378,15 @@ def tenant_send_message(request: Request, db: Session = Depends(get_db),
 
     text = (body or "").strip()
     if text:
-        db.add(Message(sender_user_id=user.id, recipient_user_id=owner.id,
-                       subject=(subject or "").strip()[:200] or None, body=text[:4000]))
+        m = Message(sender_user_id=user.id, recipient_user_id=owner.id,
+                    subject=(subject or "").strip()[:200] or None, body=text[:4000])
+        db.add(m)
         db.commit()
         audit(db, request, "message.sent", actor=user, object_type="user", object_id=owner.id)
+        # Aviso por WhatsApp si el propietario tiene vínculo. Nunca falla.
+        from .. import notificaciones
+
+        notificaciones.notificar_mensaje(db, m)
     return RedirectResponse(url="/inquilino/mensajes", status_code=302)
 
 
@@ -438,7 +399,8 @@ def profile(request: Request, db: Session = Depends(get_db)):
     if resp:
         return resp
     return templates.TemplateResponse(
-        request=request, name="tenant_profile.html", context=_ctx(request, user, saved=False)
+        request=request, name="tenant_profile.html",
+        context=_ctx(request, user, saved=False, wa=_wa_perfil(db, user)),
     )
 
 
@@ -456,5 +418,13 @@ def profile_save(request: Request, db: Session = Depends(get_db),
     db.commit()
     audit(db, request, "tenant.profile_updated", actor=user, object_type="user", object_id=user.id)
     return templates.TemplateResponse(
-        request=request, name="tenant_profile.html", context=_ctx(request, user, saved=True)
+        request=request, name="tenant_profile.html",
+        context=_ctx(request, user, saved=True, wa=_wa_perfil(db, user)),
     )
+
+
+def _wa_perfil(db: Session, user: User, codigo: Optional[str] = None) -> dict:
+    """Estado del vínculo de WhatsApp para el bloque del perfil."""
+    from ..whatsapp.vinculo import contexto_perfil
+
+    return contexto_perfil(db, user, codigo)

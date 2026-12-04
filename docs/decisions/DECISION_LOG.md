@@ -460,6 +460,27 @@ Publicado el 2026-11-26 con aprobación expresa del CEO. Antes de publicar se ap
 `git stash` el trabajo sin guardar de la sesión «Página de precios y planes» y después se
 restauró intacto; su respaldo sigue en `stash@{0}`.
 
+### D-036 · La plataforma tiene su propio número de WhatsApp; el del sitio no se toca (2026-12-03)
+
+Orden del CEO en la sesión de Desarrollo del 2026-12-03.
+
+- **El número publicado en el sitio** (`+52 722 245 4472`, app WhatsApp Business) se queda
+  como está: es para **clientes nuevos y solicitudes de información**. No se conecta a la API,
+  no se migra y no se usa con la coexistencia.
+- **La plataforma tiene un número nuevo y exclusivo**, conectado a la API oficial de Meta
+  (Cloud API, sin intermediarios). Por ese número hablan los **inquilinos**, que levantan
+  tickets desde el teléfono, y los **propietarios**, que reciben avisos y responden.
+- Proceso normal de alta: el número nuevo vive solo en la API, sin la app en un teléfono.
+
+**Por qué separar:** un prospecto y un inquilino con una fuga son conversaciones distintas, con
+responsables distintos. Mezclarlas en un número haría que una solicitud comercial acabara en el
+canal de soporte, o al revés. Además, lo que se conteste desde la app no quedaría registrado en
+la plataforma.
+
+**Qué sigue igual:** D-016 (sin datos reales hasta que firme Legal), D-031 (la IA es de los planes
+«+»; el reporte por menú está en todos) y la regla de que un límite de plan nunca impide reportar
+una avería. Especificación: `docs/whatsapp/FASE_B_AGENTE.md`.
+
 ---
 
 ## D-017 · Pospuesta — SUPERADA por la orden del 2026-10-14

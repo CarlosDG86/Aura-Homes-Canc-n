@@ -19,6 +19,7 @@ from sqlalchemy import (
     String,
     Text,
     func,
+    text,
 )
 from sqlalchemy.orm import relationship
 
@@ -883,6 +884,11 @@ class TicketSourceEnum(str, enum.Enum):
     ai_agent = "ai_agent"
     form = "form"
     staff = "staff"
+    #: Fase B (D-036). Solo se APENDIZA: los enums se guardan por nombre y la
+    #: columna es VARCHAR sin CHECK, así que las filas viejas se siguen leyendo
+    #: y no hace falta migración. Revertir el despliegue con tickets ya
+    #: creados por WhatsApp sí rompería su lectura: no se quita.
+    whatsapp = "whatsapp"
 
 
 class TicketEventTypeEnum(str, enum.Enum):
@@ -1053,3 +1059,107 @@ class Visit(Base):
     prospect_contact = Column(String, nullable=True)
     scheduled_at = Column(DateTime, nullable=True)
     status = Column(Enum(VisitStatusEnum), default=VisitStatusEnum.scheduled)
+
+
+# ---------------------------------------------------------------------------
+# Fase B — canal de WhatsApp (D-036 · docs/whatsapp/FASE_B_AGENTE.md).
+# Tablas nuevas: `create_all()` las crea en cualquier base, nueva o vieja, y
+# ninguna tabla existente gana columnas, así que no hace falta `_ensure_*`.
+# ---------------------------------------------------------------------------
+
+
+class WhatsAppLink(Base):
+    """Qué teléfono habla en nombre de qué usuario.
+
+    **Nunca se borra: se revoca.** Es la constancia de qué número actuó por
+    quién y durante cuánto tiempo; sin ella no se podría responder quién creó
+    un ticket por WhatsApp meses después.
+
+    El índice único parcial (`revoked_at IS NULL`) impide que un mismo número
+    esté vinculado a dos personas a la vez, y a la vez permite conservar
+    todos los vínculos revocados de ese número.
+    """
+
+    __tablename__ = "whatsapp_links"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    phone_e164 = Column(String(20), nullable=False, index=True)
+    linked_at = Column(DateTime, nullable=False, server_default=func.now())
+    revoked_at = Column(DateTime, nullable=True)
+    #: `baja_por_whatsapp`, `perfil`, `reemplazado`, `usuario_inactivo`.
+    revoked_reason = Column(String(40), nullable=True)
+
+    __table_args__ = (
+        Index("ux_whatsapp_links_activo", "phone_e164", unique=True,
+              sqlite_where=text("revoked_at IS NULL")),
+    )
+
+
+class WhatsAppLinkCode(Base):
+    """Código de un solo uso para vincular un teléfono (`AURA-NNNNNN`).
+
+    Se guarda su HMAC con `SECRET_KEY`, nunca el código: ver `whatsapp/vinculo.py`
+    para por qué un SHA-256 simple no bastaría con solo un millón de valores.
+    """
+
+    __tablename__ = "whatsapp_link_codes"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    code_hash = Column(String(64), nullable=False, index=True)
+    created_at = Column(DateTime, nullable=False, server_default=func.now())
+    expires_at = Column(DateTime, nullable=False)
+    used_at = Column(DateTime, nullable=True)
+    #: `vinculado`, `ya_vinculado` o `reemplazado` (se emitió otro después).
+    consumed_reason = Column(String(30), nullable=True)
+
+
+class WhatsAppConversation(Base):
+    """Dónde va cada conversación: estado y datos del paso en curso.
+
+    `data` es JSON con lo mínimo para continuar (texto del reporte, nombres de
+    las fotos en espera). Se vacía al terminar o cancelar, y la conversación
+    vuelve al menú tras 30 minutos sin actividad.
+    """
+
+    __tablename__ = "whatsapp_conversations"
+
+    id = Column(Integer, primary_key=True)
+    phone_e164 = Column(String(20), nullable=False, unique=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    state = Column(String(30), nullable=False, default="menu", server_default="menu")
+    data = Column(Text, nullable=True)
+    updated_at = Column(DateTime, nullable=True)
+
+
+class WhatsAppMessage(Base):
+    """Bitácora de todo lo que entra y sale por WhatsApp.
+
+    - `wa_message_id` es ÚNICO: Meta reintenta las entregas, y un mismo
+      mensaje procesado dos veces crearía dos tickets. El índice lo impide
+      incluso si dos reintentos llegan a la vez.
+    - `object_type`/`object_id` dicen a qué ticket o mensaje se refiere un
+      aviso: cuando la persona responde citándolo, Meta devuelve este
+      `wa_message_id` y así se sabe a dónde va la respuesta.
+    - `body` se guarda **solo en simulación**, igual que `outbox_emails`. Con
+      datos reales serían las palabras textuales de un inquilino sobre su casa.
+    - `meta` es JSON sin datos personales: botones ofrecidos, plantilla usada,
+      id del mensaje citado.
+    """
+
+    __tablename__ = "whatsapp_messages"
+
+    id = Column(Integer, primary_key=True)
+    direction = Column(String(3), nullable=False)  # in | out
+    wa_message_id = Column(String(128), nullable=True, unique=True, index=True)
+    phone_e164 = Column(String(20), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True, index=True)
+    kind = Column(String(30), nullable=True)
+    object_type = Column(String(20), nullable=True)
+    object_id = Column(Integer, nullable=True)
+    status = Column(String(20), nullable=True)
+    error = Column(String(300), nullable=True)
+    body = Column(Text, nullable=True)
+    meta = Column(Text, nullable=True)
+    created_at = Column(DateTime, nullable=False, server_default=func.now(), index=True)
