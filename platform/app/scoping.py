@@ -340,16 +340,18 @@ def get_scoped_document_or_404(db: Session, user: User, document_id: int):
 
 
 def scoped_shared_documents(db: Session, user: User, include_withdrawn: bool = False) -> Query:
-    """Documentos del expediente que este usuario puede ver.
+    """Documentos del expediente que este usuario puede ver (D-038).
 
-    Se resuelve por la cadena documento → casa → `scoped_properties`, el mismo
-    criterio que ya decide qué casas ve cada rol:
-
-    - admin: todos
-    - owner: los de sus casas (`Property.owner_id`)
-    - inquilino: los de la casa donde tiene un arrendamiento ACTIVO hoy. Al
-      terminar el contrato deja de ver el expediente entero, incluidos los
-      documentos que subió él: el expediente es de la casa, no de la persona.
+    - admin: todos.
+    - owner: los de sus casas (`Property.owner_id`), de cualquier alcance:
+      los del inquilino actual, los «Solo para mí» y los de contratos
+      anteriores.
+    - inquilino: **solo los de su propio contrato ACTIVO**
+      (`scope = "contrato"` y `lease_id` de un contrato suyo, activo, de esa
+      misma casa). Nunca los de otro contrato —ni del inquilino anterior ni de
+      otro inquilino activo en la misma casa— ni los privados del
+      propietario. Al terminar su contrato deja de verlos todos, incluidos
+      los que subió él. Un `scope` NULL (fila sin clasificar) no lo ve nunca.
 
     Además se exige que la cuenta del documento coincida con la de la casa: un
     documento con `account_id` de otra cuenta colgado de esta casa sería un
@@ -365,15 +367,27 @@ def scoped_shared_documents(db: Session, user: User, include_withdrawn: bool = F
 
     from .models import SharedDocument
 
-    ids_props = [p.id for p in scoped_properties(db, user).with_entities(Property.id).all()]
-    if not ids_props:
-        return db.query(SharedDocument).filter(SharedDocument.id.is_(None))
+    vacia = db.query(SharedDocument).filter(SharedDocument.id.is_(None))
     q = (db.query(SharedDocument)
          .join(Property, Property.id == SharedDocument.property_id)
-         .filter(SharedDocument.property_id.in_(ids_props),
-                 or_(SharedDocument.account_id.is_(None),
+         .filter(or_(SharedDocument.account_id.is_(None),
                      Property.account_id.is_(None),
                      SharedDocument.account_id == Property.account_id)))
+    if is_admin(user):
+        pass
+    elif _role_of(user) == RoleEnum.owner.value:
+        q = q.filter(Property.owner_id == user.id)
+    elif _role_of(user) == RoleEnum.tenant.value:
+        # El contrato manda, no la casa: se une por `lease_id` y se exige que
+        # ese contrato sea de esta persona, esté activo y sea de la MISMA casa
+        # que el documento (un `lease_id` de otra casa sería un dato corrupto).
+        q = (q.join(Lease, Lease.id == SharedDocument.lease_id)
+             .filter(SharedDocument.scope == "contrato",
+                     Lease.tenant_id == user.id,
+                     Lease.status == LeaseStatusEnum.active,
+                     Lease.property_id == SharedDocument.property_id))
+    else:
+        return vacia
     if not include_withdrawn:
         q = q.filter(SharedDocument.withdrawn_at.is_(None))
     return q

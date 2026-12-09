@@ -1187,8 +1187,13 @@ class SharedDocument(Base):
     fiscales que el inquilino NO debe ver, y esta lo contrario. Con dos tablas
     y dos funciones de alcance, ningún cambio en una puede abrir la otra.
 
-    - `lease_id` dice bajo qué contrato se subió, como constancia; el acceso NO
-      depende de él sino del arrendamiento activo de hoy (`scoping`).
+    - **D-038: cada documento pertenece a un contrato o es privado del
+      propietario** (`scope`). Con `scope = "contrato"`, `lease_id` dice de
+      QUÉ contrato es, y solo el inquilino de ese contrato lo ve, y solo
+      mientras el contrato esté activo. Con `scope = "privado_propietario"`
+      no lo ve ningún inquilino y `lease_id` queda vacío. `scope` NULL es una
+      fila que la migración aún no clasificó: se trata como privada (lo más
+      restrictivo). Ver `scoping.scoped_shared_documents`.
     - `account_id` se copia de la casa al subir, para que la frontera de
       aislamiento de la cuenta (D-013) quede escrita en la propia fila.
     - Retirar deja la fila: `withdrawn_*` responde quién, cuándo y por qué.
@@ -1198,7 +1203,11 @@ class SharedDocument(Base):
 
     id = Column(Integer, primary_key=True)
     property_id = Column(Integer, ForeignKey("properties.id"), nullable=False, index=True)
-    lease_id = Column(Integer, ForeignKey("leases.id"), nullable=True)
+    lease_id = Column(Integer, ForeignKey("leases.id"), nullable=True, index=True)
+    #: `contrato` | `privado_propietario` (D-038). Texto validado y no Enum,
+    #: como las categorías. Nullable solo para las filas anteriores a D-038
+    #: mientras la migración las clasifica (`migrate._clasificar_documentos`).
+    scope = Column(String(20), nullable=True)
     account_id = Column(Integer, ForeignKey("accounts.id"), nullable=True, index=True)
     category = Column(String(30), nullable=False, default="otro")
     file_name = Column(String, nullable=True)        # original, saneado

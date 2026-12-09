@@ -17,6 +17,9 @@ Base desechable, simulación, sin red. Cubre:
 - correcciones de QA a la conservación: «Terminar» registra la fecha real
   (A1), borrado fallido no se marca (M2), contrato de otra casa/cuenta (B2);
 - simulador y CSP de las pantallas nuevas;
+- D-038: cada inquilino ve solo su contrato (A1/A2), «Solo para mí», las tres
+  secciones del propietario, ligar a un contrato que no vale, migración de
+  filas viejas (y doble corrida), conservación según alcance;
 - ni una llamada de red.
 """
 import io, json, os, re, sys, tempfile, uuid, pathlib
@@ -115,10 +118,20 @@ def subir_inq(cl, datos, nombre="doc.pdf", mime="application/pdf", categoria="co
     return cl.post("/inquilino/documentos", data={"category": categoria, "csrf_token": t},
                    files={"archivo": (nombre, datos, mime)})
 
-def subir_owner(cl, pid, datos, nombre="doc.pdf", mime="application/pdf", categoria="contrato"):
+def subir_owner(cl, pid, datos, nombre="doc.pdf", mime="application/pdf", categoria="contrato",
+                destino=None):
+    """`destino` (D-038): id de contrato, "privado" o, por omisión, el contrato
+    activo más reciente de la casa (o "privado" si no tiene)."""
+    if destino is None:
+        d = SessionLocal()
+        l = (d.query(Lease).filter(Lease.property_id == pid, Lease.status == LeaseStatusEnum.active)
+             .order_by(Lease.id.desc()).first())
+        d.close()
+        destino = str(l.id) if l else "privado"
     t = tok(cl, "/owner/documentos")
     return cl.post("/owner/documentos",
-                   data={"property_id": str(pid), "category": categoria, "csrf_token": t},
+                   data={"property_id": str(pid), "category": categoria, "destino": str(destino),
+                         "csrf_token": t},
                    files={"archivo": (nombre, datos, mime)})
 
 def retirar(cl, base, doc_id, motivo):
@@ -245,6 +258,7 @@ with TestClient(app) as c:
     db.add(fiscal); db.commit()
     OA, OB, OC, TA, TA2, TB, TX = oa.id, ob.id, oc.id, ta.id, ta2.id, tb.id, tx.id
     PA1, PA2, PA3, PB, LX = pa1.id, pa2.id, pa3.id, pb.id, lx.id
+    LA, LA2, LB = la.id, la2.id, lb.id
     db.close()
 
     coa, cob = cliente_de("oa@example.com"), cliente_de("ob@example.com")
@@ -290,7 +304,7 @@ with TestClient(app) as c:
     r = cta.get(f"/inquilino/documentos/{doc_ta.id}/descargar")
     check("descarga del inquilino -> attachment",
           r.status_code == 200 and r.headers.get("content-disposition", "").startswith("attachment;"))
-    r = subir_owner(coa, PA1, PDF, "reglamento.pdf", categoria="reglamento")
+    r = subir_owner(coa, PA1, PDF, "reglamento.pdf", categoria="reglamento", destino=LA)
     doc_oa = ultimo_doc()
     check("propietario sube a su casa", doc_oa.property_id == PA1 and doc_oa.uploaded_by_user_id == OA
           and doc_oa.category == "reglamento")
@@ -329,7 +343,13 @@ with TestClient(app) as c:
     r = subir_inq(ctx, PDF, "acta-entrega-xavi.pdf", categoria="acta")
     doc_tx = ultimo_doc()
     check("ex inquilino, mientras vive ahí, sube", doc_tx.uploaded_by_user_id == TX)
-    check("y ve el expediente", "contrato firmado.pdf" in ctx.get("/inquilino/documentos").text)
+    check("D-038/A2: otro inquilino ACTIVO de la misma casa no ve lo de Tania",
+          "contrato firmado.pdf" not in ctx.get("/inquilino/documentos").text
+          and ctx.get(f"/inquilino/documentos/{doc_ta.id}/descargar").status_code == 404)
+    check("D-038/A2: y Tania no ve lo de Xavi",
+          "acta-entrega-xavi.pdf" not in cta.get("/inquilino/documentos").text
+          and cta.get(f"/inquilino/documentos/{doc_tx.id}/descargar").status_code == 404)
+    check("y Xavi sí ve lo suyo", "acta-entrega-xavi.pdf" in ctx.get("/inquilino/documentos").text)
     d = SessionLocal(); d.get(Lease, LX).status = LeaseStatusEnum.ended; d.commit(); d.close()
     r = ctx.get("/inquilino/documentos")
     check("al terminar el arrendamiento ya no ve el expediente",
@@ -527,7 +547,7 @@ with TestClient(app) as c:
         return re.findall(r'<form method="post" action="(/(?:owner|inquilino)/documentos)"[^>]*>(.*?)</form>',
                           html, re.S)
     for quien, cl, base in (("inquilino", cta, "/inquilino/documentos"),
-                            ("propietario", coa, "/owner/documentos")):
+                            ("propietario", coa, f"/owner/documentos?propiedad={PA1}")):
         html = cl.get(base).text
         forms = formularios(html)
         camara = [f for _a, f in forms if 'capture="environment"' in f]
@@ -573,7 +593,7 @@ with TestClient(app) as c:
           and n_docs() == antes + 2 and disco() == antes_disco)
     t = tok(coa, "/owner/documentos")
     r = coa.post("/owner/documentos", data={"property_id": str(PA1), "category": "otro",
-                                            "csrf_token": t},
+                                            "destino": "privado", "csrf_token": t},
                  files=[("archivo", ("a.pdf", PDF, "application/pdf")),
                         ("archivo", ("image.jpg", foto_de_camara(), "image/jpeg"))])
     check("dos archivos a la vez (propietario) -> igual", "Sube un archivo a la vez" in r.text
@@ -603,7 +623,7 @@ with TestClient(app) as c:
     doc_inq = servicio.guardar(d, user=tr_u, prop=d.get(Property, PR), categoria="contrato",
                                datos=PDF, nombre="contrato-rita.pdf")
     doc_own = servicio.guardar(d, user=oa_u, prop=d.get(Property, PR), categoria="reglamento",
-                               datos=PDF, nombre="reglamento-conserva.pdf")
+                               datos=PDF, nombre="reglamento-conserva.pdf", lease=d.get(Lease, LR))
     doc_sin = servicio.guardar(d, user=oa_u, prop=d.get(Property, PV), categoria="poliza",
                                datos=PDF, nombre="poliza-sin-contrato.pdf")
     doc_ret = servicio.guardar(d, user=tr_u, prop=d.get(Property, PR), categoria="otro",
@@ -615,10 +635,16 @@ with TestClient(app) as c:
                               created_at=datetime.now(timezone.utc).replace(tzinfo=None),
                               **docstore.guardar_bytes_expediente(PDF, PR, "sin-lease.pdf"))
     d.add(huerfano); d.commit()
+    # Fila anterior a D-038 (sin alcance): la migración la liga a su contrato.
+    from app import migrate as _migrate
+    _migrate._clasificar_documentos(SessionLocal)
+    d.refresh(huerfano)
     IDS = {"inq": doc_inq.id, "own": doc_own.id, "sin": doc_sin.id, "ret": doc_ret.id,
            "huer": huerfano.id}
     check("los documentos de prueba quedaron ligados como se espera",
-          doc_inq.lease_id == LR and doc_own.lease_id == LR and doc_sin.lease_id is None)
+          doc_inq.lease_id == LR and doc_own.lease_id == LR and doc_sin.lease_id is None
+          and doc_inq.scope == doc_own.scope == "contrato" and doc_sin.scope == "privado_propietario"
+          and huerfano.scope == "contrato" and huerfano.lease_id == LR)
     FISCAL_ID = d.query(Document).filter(Document.file_name == "factura-plomero.pdf").first().id
     d.close()
     def doc(k):
@@ -653,7 +679,7 @@ with TestClient(app) as c:
           and x.withdrawn_reason == "conservación vencida (D-037)")
     check("el del propietario ligado al contrato, también", doc("own").withdrawn_reason
           == "conservación vencida (D-037)" and not en_disco("own"))
-    check("el del inquilino sin contrato en la fila usa su último contrato en esa casa",
+    check("el del inquilino sin contrato en la fila (migrado a su último contrato) también",
           doc("huer").withdrawn_reason == "conservación vencida (D-037)" and not en_disco("huer"))
     check("el del propietario SIN contrato de referencia NO se purga",
           doc("sin").withdrawn_at is None and en_disco("sin"))
@@ -681,7 +707,7 @@ with TestClient(app) as c:
     d = SessionLocal()
     doc_v = servicio.guardar(d, user=d.get(User, OA), prop=d.get(Property, PR), categoria="otro",
                              datos=PDF, nombre="viejo.pdf")
-    doc_v.lease_id = LR; d.commit(); IDS["v"] = doc_v.id; d.close()
+    doc_v.lease_id = LR; doc_v.scope = "contrato"; d.commit(); IDS["v"] = doc_v.id; d.close()
     lease_rita(end_date=date(2015, 1, 31))
     with TestClient(app):
         pass
@@ -840,14 +866,14 @@ with TestClient(app) as c:
     d.add_all([lb_fin, la_otra]); d.commit()
     cruz_cta = servicio.guardar(d, user=d.get(User, OA), prop=d.get(Property, PA3), categoria="otro",
                                 datos=PDF, nombre="cruzado-cuenta.pdf")
-    cruz_cta.lease_id = lb_fin.id
+    cruz_cta.lease_id = lb_fin.id; cruz_cta.scope = "contrato"
     cruz_casa = servicio.guardar(d, user=d.get(User, OA), prop=d.get(Property, PA2), categoria="otro",
                                  datos=PDF, nombre="cruzado-casa.pdf")
-    cruz_casa.lease_id = la_otra.id
+    cruz_casa.lease_id = la_otra.id; cruz_casa.scope = "contrato"
     # Documento cuya cuenta no cuadra con la de su casa (dato corrupto).
     cruz_fila = servicio.guardar(d, user=d.get(User, OA), prop=d.get(Property, PA3), categoria="otro",
                                  datos=PDF, nombre="cuenta-ajena.pdf")
-    cruz_fila.lease_id = la_otra.id
+    cruz_fila.lease_id = la_otra.id; cruz_fila.scope = "contrato"
     cruz_fila.account_id = d.get(User, OB).account_id
     d.commit()
     B2 = {"cta": cruz_cta.id, "casa": cruz_casa.id, "fila": cruz_fila.id}
@@ -1079,6 +1105,332 @@ with TestClient(app) as c:
     with TestClient(app):
         pass
     check("al arrancar la app se purga", not os.path.exists(huerfano))
+
+    print("\n== 22. D-038: cada inquilino ve solo los documentos de su contrato ==")
+    from datetime import date as _d
+    from app import conservacion as _c38, migrate as _m38
+    d = SessionLocal()
+    cd_ = Account(name="Cuenta D", plan="standard", status="activa")
+    ce_ = Account(name="Cuenta E", plan="standard", status="activa")
+    d.add_all([cd_, ce_]); d.commit()
+    def mk38(n, e, r, acc):
+        u = User(name=n, email=e, password_hash=hash_password("Pass123456!"), role=r, account_id=acc.id)
+        d.add(u); d.commit(); d.refresh(u); return u
+    od = mk38("Dora Dueña", "od@example.com", RoleEnum.owner, cd_)
+    oe = mk38("Elias Dueño", "oe@example.com", RoleEnum.owner, ce_)
+    ana = mk38("Ana Anterior", "ana@example.com", RoleEnum.tenant, cd_)
+    beto = mk38("Beto Nuevo", "beto@example.com", RoleEnum.tenant, cd_)
+    te = mk38("Teo Otra Cuenta", "te@example.com", RoleEnum.tenant, ce_)
+    pd1 = Property(owner_id=od.id, account_id=cd_.id, title="Casa Coral")
+    pd2 = Property(owner_id=od.id, account_id=cd_.id, title="Casa Sola")
+    pe = Property(owner_id=oe.id, account_id=ce_.id, title="Casa Elias")
+    d.add_all([pd1, pd2, pe]); d.commit()
+    l_ana = Lease(property_id=pd1.id, tenant_id=ana.id, status=LeaseStatusEnum.active,
+                  start_date=_d(2025, 1, 1))
+    l_te = Lease(property_id=pe.id, tenant_id=te.id, status=LeaseStatusEnum.active)
+    d.add_all([l_ana, l_te]); d.commit()
+    OD, OE, ANA, BETO, TE = od.id, oe.id, ana.id, beto.id, te.id
+    PD1, PD2, PE, L_ANA, L_TE = pd1.id, pd2.id, pe.id, l_ana.id, l_te.id
+    d.close()
+    cod, coe = cliente_de("od@example.com"), cliente_de("oe@example.com")
+    cana, cte = cliente_de("ana@example.com"), cliente_de("te@example.com")
+    def por_nombre(nombre):
+        d = SessionLocal(); x = d.query(SharedDocument).filter(SharedDocument.file_name == nombre).first()
+        d.expunge_all(); d.close(); return x
+    def mensajes_a(uid, desde):
+        d = SessionLocal()
+        n = d.query(Message).filter(Message.recipient_user_id == uid, Message.id > desde).count()
+        d.close(); return n
+    def ultimo_msg():
+        d = SessionLocal(); r = d.query(Message.id).order_by(Message.id.desc()).first(); d.close()
+        return r[0] if r else 0
+
+    subir_inq(cana, PDF, "INE_Ana.pdf", categoria="identificacion")
+    subir_inq(cana, PDF, "recibo_Ana.pdf", categoria="recibo")
+    m0 = ultimo_msg()
+    subir_owner(cod, PD1, PDF, "reglamento_Ana.pdf", categoria="reglamento", destino=L_ANA)
+    check("propietario «Para el inquilino actual» -> avisa a ese inquilino", mensajes_a(ANA, m0) == 1)
+    m0 = ultimo_msg()
+    r = subir_owner(cod, PD1, PDF, "notas_privadas.pdf", categoria="otro", destino="privado")
+    check("«Solo para mí» -> no avisa a ningún inquilino", mensajes_a(ANA, m0) == 0
+          and "solo para ti" in r.text)
+    ine_ana, priv = por_nombre("INE_Ana.pdf"), por_nombre("notas_privadas.pdf")
+    regl_ana = por_nombre("reglamento_Ana.pdf")
+    check("lo del inquilino queda en su contrato", ine_ana.scope == "contrato" and ine_ana.lease_id == L_ANA)
+    check("lo ligado por el propietario, en ese contrato",
+          regl_ana.scope == "contrato" and regl_ana.lease_id == L_ANA)
+    check("«Solo para mí» queda privado y sin contrato",
+          priv.scope == "privado_propietario" and priv.lease_id is None)
+    html = cana.get("/inquilino/documentos").text
+    check("Ana ve lo suyo y lo que el propietario ligó a su contrato",
+          "INE_Ana.pdf" in html and "reglamento_Ana.pdf" in html)
+    check("«Solo para mí» es invisible para el inquilino (lista)", "notas_privadas.pdf" not in html)
+    check("«Solo para mí»: descargar -> 404 idéntico a inexistente",
+          mismo_404(cana, "/inquilino/documentos", priv.id))
+    check("«Solo para mí»: retirar -> 404",
+          retirar(cana, "/inquilino/documentos", priv.id, "x").status_code == 404)
+    check("sin código en línea (inquilino)", sin_codigo_en_linea(html))
+
+    # Ana termina; entra Beto a la misma casa.
+    r = cod.post(f"/owner/inquilinos/{L_ANA}/terminar",
+                 data={"csrf_token": tok(cod, "/owner/inquilinos")}, follow_redirects=False)
+    check("terminar el contrato de Ana", r.status_code == 302)
+    d = SessionLocal()
+    l_beto = Lease(property_id=PD1, tenant_id=BETO, status=LeaseStatusEnum.active, start_date=_d(2026, 12, 1))
+    d.add(l_beto); d.commit(); L_BETO = l_beto.id; d.close()
+    cbeto = cliente_de("beto@example.com")
+    html = cbeto.get("/inquilino/documentos").text
+    check("A1: Beto, inquilino nuevo, NO ve la INE de Ana ni nada de su contrato",
+          "INE_Ana.pdf" not in html and "recibo_Ana.pdf" not in html and "reglamento_Ana.pdf" not in html)
+    check("A1: ni lo privado del propietario", "notas_privadas.pdf" not in html)
+    check("A1: descargar la INE de Ana -> 404 idéntico a inexistente",
+          mismo_404(cbeto, "/inquilino/documentos", ine_ana.id))
+    check("A1: retirarla -> 404", retirar(cbeto, "/inquilino/documentos", ine_ana.id, "x").status_code == 404)
+    d = SessionLocal()
+    check("A1: el alcance de Beto no incluye nada de Ana",
+          {x.id for x in scoped_shared_documents(d, d.get(User, BETO), include_withdrawn=True).all()}
+          .isdisjoint({ine_ana.id, regl_ana.id, priv.id}))
+    d.close()
+    subir_inq(cbeto, PDF, "INE_Beto.pdf", categoria="identificacion")
+    m0 = ultimo_msg()
+    subir_owner(cod, PD1, PDF, "contrato_Beto.pdf", destino=L_BETO)
+    check("lo del propietario para Beto avisa solo a Beto",
+          mensajes_a(BETO, m0) == 1 and mensajes_a(ANA, m0) == 0)
+    ine_beto = por_nombre("INE_Beto.pdf")
+    check("Beto ve lo suyo", "INE_Beto.pdf" in cbeto.get("/inquilino/documentos").text
+          and cbeto.get(f"/inquilino/documentos/{ine_beto.id}/descargar").status_code == 200)
+    check("Ana (contrato terminado) no ve lo de Beto ni lo suyo",
+          mismo_404(cana, "/inquilino/documentos", ine_beto.id)
+          and mismo_404(cana, "/inquilino/documentos", ine_ana.id))
+
+    # Propietario: tres secciones.
+    html = cod.get(f"/owner/documentos?propiedad={PD1}").text
+    i_act, i_priv, i_ant = (html.find("Inquilino actual: Beto Nuevo"), html.find("<h3>Solo para mí</h3>"),
+                            html.find("<h3>Inquilinos anteriores</h3>"))
+    check("propietario: las tres secciones, en orden", -1 < i_act < i_priv < i_ant, f"({i_act},{i_priv},{i_ant})")
+    check("propietario: lo de Beto en «Inquilino actual»",
+          i_act < html.find("INE_Beto.pdf") < i_priv and i_act < html.find("contrato_Beto.pdf") < i_priv)
+    check("propietario: lo privado en «Solo para mí»", i_priv < html.find("notas_privadas.pdf") < i_ant)
+    check("propietario: lo de Ana en «Inquilinos anteriores», con su nombre y fechas",
+          i_ant < html.find("Ana Anterior") < html.find("INE_Ana.pdf")
+          and "del 01/01/2025" in html[i_ant:])
+    check("propietario: sin código en línea", sin_codigo_en_linea(html))
+    forms = re.findall(r'<select name="destino" required>(.*?)</select>', html, re.S)
+    check("formulario: «Para el inquilino actual» apunta al contrato de Beto, no al de Ana",
+          forms and all(f'value="{L_BETO}"' in f and f'value="{L_ANA}"' not in f
+                        and 'value="privado"' in f for f in forms))
+    html2 = cod.get(f"/owner/documentos?propiedad={PD2}").text
+    check("casa sin contrato vigente: la opción «inquilino actual» no aparece",
+          "Para el inquilino actual" not in html2 and 'value="privado"' in html2)
+    check("propietario descarga lo de un inquilino anterior",
+          cod.get(f"/owner/documentos/{ine_ana.id}/descargar").status_code == 200)
+
+    # Ligar a un contrato que no vale.
+    def intento(cl, pid, destino):
+        antes = n_docs(); r = subir_owner(cl, pid, PDF, "intento.pdf", destino=destino)
+        return r, n_docs() == antes
+    r, nada = intento(cod, PD1, L_ANA)
+    check("no se puede ligar a un contrato TERMINADO (mensaje, sin fila)",
+          r.status_code == 200 and "ya no está vigente" in r.text and nada)
+    r, nada = intento(cod, PD2, L_BETO)
+    check("no se puede ligar a un contrato de OTRA casa (mensaje, sin fila)",
+          "ya no está vigente" in r.text and nada)
+    r, nada = intento(cod, PD1, L_TE)
+    check("contrato de OTRA cuenta -> 404, sin fila", r.status_code == 404 and nada)
+    r, nada = intento(cod, PD1, 9999999)
+    check("contrato inexistente -> 404, sin fila", r.status_code == 404 and nada)
+    r, nada = intento(coe, PD1, L_TE)
+    check("otra cuenta subiendo a esta casa con su contrato -> 404, sin fila", r.status_code == 404 and nada)
+    r, nada = intento(cod, PD1, "")
+    check("sin elegir destino -> pide elegir, sin fila", "Elige para quién es" in r.text and nada)
+    r, nada = intento(cod, PD1, "lease-1 OR 1=1")
+    check("destino basura -> pide elegir, sin fila", "Elige para quién es" in r.text and nada)
+    # B1 de QA: lo que parece número pero no es un id posible -> 404 como inexistente, nunca 500.
+    _r404 = subir_owner(cod, PD1, PDF, "x.pdf", destino=9999999)
+    for malo, que in (("²", "superindice U+00B2"), ("1" * 23, "de 23 digitos"),
+                      ("١", "digito arabe U+0661"), ("1234567890", "de 10 digitos")):
+        r, nada = intento(cod, PD1, malo)
+        check(f"B1: destino {que} -> 404 idéntico a contrato inexistente, sin fila",
+              r.status_code == 404 and r.text == _r404.text and nada, f"({r.status_code})")
+    d = SessionLocal()
+    try:
+        servicio.guardar(d, user=d.get(User, OD), prop=d.get(Property, PD2), categoria="otro",
+                         datos=PDF, nombre="x.pdf", lease=d.get(Lease, L_BETO))
+        rechazo = False
+    except Exception as exc:  # noqa: BLE001
+        rechazo = getattr(exc, "status_code", None) == 400
+    d.close()
+    check("el servicio también lo rechaza (defensa en profundidad)", rechazo)
+
+    # Aislamiento entre cuentas.
+    check("otra cuenta (propietario): 404 idéntico para contrato, privado y anterior",
+          all(mismo_404(coe, "/owner/documentos", x) for x in (ine_beto.id, priv.id, ine_ana.id)))
+    check("otra cuenta (inquilino): 404 idéntico",
+          all(mismo_404(cte, "/inquilino/documentos", x) for x in (ine_beto.id, priv.id, ine_ana.id)))
+    check("otra cuenta no ve nada en su pantalla",
+          "INE_Beto.pdf" not in coe.get("/owner/documentos").text
+          and "notas_privadas.pdf" not in coe.get(f"/owner/documentos?propiedad={PD1}").text)
+
+    # Retirar un documento de un inquilino anterior: con motivo, la fila se queda.
+    retirar(cod, "/owner/documentos", ine_ana.id, "ya no hace falta")
+    x = por_nombre("INE_Ana.pdf")
+    check("el propietario retira uno anterior con motivo; la fila se conserva",
+          x is not None and x.withdrawn_at is not None and x.withdrawn_reason == "ya no hace falta")
+
+    # WhatsApp: solo da el enlace; nada de nombres ni conteos ajenos.
+    vincular(c, BETO, 7)
+    rows = escribir(c, 7, documento=pdf_media(), nombre="otra.pdf")
+    tx_ = texto_de(a(rows, 7))
+    check("WhatsApp: el bot da el enlace sin listar documentos de nadie",
+          "Documentos" in tx_ and "INE_Ana" not in tx_ and "notas_privadas" not in tx_
+          and "reglamento_Ana" not in tx_)
+    antes_wa = ultimo_id()
+    subir_owner(cod, PD1, PDF, "privado2.pdf", destino="privado")
+    d = SessionLocal()
+    plant = d.query(WhatsAppMessage).filter(WhatsAppMessage.id > antes_wa,
+                                            WhatsAppMessage.direction == "out").count(); d.close()
+    check("WhatsApp: «Solo para mí» no manda plantilla al inquilino", plant == 0)
+    antes_wa = ultimo_id()
+    subir_owner(cod, PD1, PDF, "para-beto.pdf", destino=L_BETO)
+    d = SessionLocal()
+    salida = [w.phone_e164 for w in d.query(WhatsAppMessage).filter(
+        WhatsAppMessage.id > antes_wa, WhatsAppMessage.direction == "out").all()]; d.close()
+    check("WhatsApp: ligado a Beto -> plantilla solo a Beto", salida == [e164(7)], f"({salida})")
+
+    print("\n== 23. D-038: migración de las filas que ya existían ==")
+    d = SessionLocal()
+    cuenta_d = d.get(User, OD).account_id
+    def inq38(n, e):
+        u = User(name=n, email=e, password_hash=hash_password("Pass123456!"), role=RoleEnum.tenant,
+                 account_id=cuenta_d)
+        d.add(u); d.commit(); return u
+    mara, nico, quique, rosa = (inq38("Mara", "mara@example.com"), inq38("Nico", "nico@example.com"),
+                                inq38("Quique", "quique@example.com"), inq38("Rosa", "rosa@example.com"))
+    pm = Property(owner_id=OD, account_id=cuenta_d, title="Casa Migra")
+    pq = Property(owner_id=OD, account_id=cuenta_d, title="Casa Sin Fechas")
+    pr_ = Property(owner_id=OD, account_id=cuenta_d, title="Casa Una Sola")
+    d.add_all([pm, pq, pr_]); d.commit()
+    m1 = Lease(property_id=pm.id, tenant_id=mara.id, status=LeaseStatusEnum.ended,
+               terminated_at=datetime(2025, 1, 1, 12))
+    m1b = Lease(property_id=pm.id, tenant_id=mara.id, status=LeaseStatusEnum.ended,
+                terminated_at=datetime(2026, 1, 1, 12))
+    d.add_all([m1, m1b]); d.commit()
+    m2 = Lease(property_id=pm.id, tenant_id=nico.id, status=LeaseStatusEnum.active)
+    q1 = Lease(property_id=pq.id, tenant_id=quique.id, status=LeaseStatusEnum.ended)  # sin fechas
+    d.add_all([m2, q1]); d.commit()
+    q2 = Lease(property_id=pq.id, tenant_id=rosa.id, status=LeaseStatusEnum.active)
+    r1l = Lease(property_id=pr_.id, tenant_id=rosa.id, status=LeaseStatusEnum.active)
+    d.add_all([q2, r1l]); d.commit()
+    def legacy(prop, autor, nombre, lease_id=None, creado=datetime(2026, 6, 1, 12), cuenta=cuenta_d,
+               scope=None):
+        x = SharedDocument(property_id=prop if isinstance(prop, int) else prop.id, account_id=cuenta, category="otro", file_name=nombre,
+                           uploaded_by_user_id=autor, source="web", lease_id=lease_id, scope=scope,
+                           created_at=creado, stored_path=None)
+        d.add(x); d.commit(); return x.id
+    F = {
+        "inq_mara": legacy(pm, mara.id, "mig-ine-mara.pdf", lease_id=m1.id),
+        "own_nico": legacy(pm, OD, "mig-para-nico.pdf", lease_id=m2.id),
+        "own_sin": legacy(pm, OD, "mig-sin-contrato.pdf"),
+        "own_ambiguo": legacy(pm, OD, "mig-ambiguo.pdf", lease_id=m2.id, creado=datetime(2025, 6, 1, 12)),
+        "own_sin_fechas": legacy(pq, OD, "mig-sin-fechas.pdf", lease_id=q2.id),
+        "own_unico": legacy(pr_, OD, "mig-unico.pdf", lease_id=r1l.id),
+        "inq_sin_lease": legacy(pr_, nico.id, "mig-inq-ajeno.pdf"),
+        "cuenta_cruzada": legacy(pm, mara.id, "mig-cruzado.pdf", cuenta=d.get(User, OE).account_id),
+        "lease_otra_casa": legacy(pm, OD, "mig-otra-casa.pdf", lease_id=r1l.id),
+        "inq_quique": legacy(pq, quique.id, "mig-quique.pdf"),
+        "ya_clasificado": legacy(pm, mara.id, "mig-ya.pdf", scope="privado_propietario"),
+    }
+    M1, M1B, M2, Q1, R1L, NICO, PR_ID = m1.id, m1b.id, m2.id, q1.id, r1l.id, nico.id, pr_.id
+    aud0 = d.query(AuditLog).filter(AuditLog.action == "shared_document.alcance_d038").count()
+    d.close()
+    res1 = _m38._clasificar_documentos(SessionLocal)
+    def alc(k):
+        d = SessionLocal(); x = d.get(SharedDocument, F[k]); d.close(); return (x.scope, x.lease_id)
+    check("inquilino -> su contrato MÁS RECIENTE en esa casa (renovación)", alc("inq_mara") == ("contrato", M1B))
+    check("propietario -> el contrato activo al subir, si nadie más pudo estarlo",
+          alc("own_nico") == ("contrato", M2))
+    check("propietario sin contrato al subir -> privado", alc("own_sin") == ("privado_propietario", None))
+    check("propietario con OTRO contrato posiblemente activo a la fecha -> privado (no se adivina)",
+          alc("own_ambiguo") == ("privado_propietario", None))
+    check("contrato anterior terminado SIN fecha -> no se puede decidir -> privado",
+          alc("own_sin_fechas") == ("privado_propietario", None))
+    check("casa con un solo contrato -> ese contrato", alc("own_unico") == ("contrato", R1L))
+    check("inquilino sin contrato en esa casa -> privado", alc("inq_sin_lease") == ("privado_propietario", None))
+    check("cuenta del documento distinta a la de la casa -> privado",
+          alc("cuenta_cruzada") == ("privado_propietario", None))
+    check("lease_id de otra casa -> privado", alc("lease_otra_casa") == ("privado_propietario", None))
+    check("inquilino con contrato terminado sin fechas -> ese contrato", alc("inq_quique") == ("contrato", Q1))
+    check("una fila ya clasificada no se toca", alc("ya_clasificado") == ("privado_propietario", None))
+    check("conteo de la primera corrida", res1 == {"contrato": 4, "privado_propietario": 6}, f"({res1})")
+    antes_todo = {k: alc(k) for k in F}
+    res2 = _m38._clasificar_documentos(SessionLocal)
+    check("segunda corrida: no toca nada (idempotente)",
+          res2 == {"contrato": 0, "privado_propietario": 0} and {k: alc(k) for k in F} == antes_todo)
+    d = SessionLocal()
+    aud = d.query(AuditLog).filter(AuditLog.action == "shared_document.alcance_d038").count()
+    nico_ve = {x.id for x in scoped_shared_documents(d, d.get(User, NICO)).all()}
+    d.close()
+    check("la clasificación queda en la bitácora una vez (la segunda corrida no anota)", aud == aud0 + 1)
+    check("tras migrar, Nico ve lo ligado a su contrato y no lo de Mara ni lo ambiguo",
+          F["own_nico"] in nico_ve and F["inq_mara"] not in nico_ve and F["own_ambiguo"] not in nico_ve
+          and F["own_sin"] not in nico_ve)
+    # Al arrancar: una fila sin alcance se clasifica sola, y la columna se añade a una tabla vieja.
+    d = SessionLocal(); nueva = legacy(PR_ID, OD, "mig-al-arrancar.pdf", lease_id=R1L); d.close()
+    with TestClient(app):
+        pass
+    d = SessionLocal(); x = d.get(SharedDocument, nueva); d.close()
+    check("al arrancar la app se clasifican las filas pendientes", (x.scope, x.lease_id) == ("contrato", R1L))
+    import sqlite3
+    from sqlalchemy import create_engine
+    vieja = os.path.join(TMP, "vieja.db")
+    con = sqlite3.connect(vieja)
+    con.execute("CREATE TABLE shared_documents (id INTEGER PRIMARY KEY, property_id INTEGER NOT NULL, "
+                "lease_id INTEGER, account_id INTEGER, uploaded_by_user_id INTEGER NOT NULL)")
+    con.commit(); con.close()
+    eng = create_engine(f"sqlite:///{vieja}")
+    _m38._ensure_columnas_d038(eng); _m38._ensure_columnas_d038(eng)
+    with eng.connect() as conn:
+        from sqlalchemy import text as _t
+        cols = [r[1] for r in conn.execute(_t("PRAGMA table_info(shared_documents)"))]
+    eng.dispose()
+    check("_ensure_columnas_d038 añade `scope` a una tabla vieja, una sola vez", cols.count("scope") == 1)
+
+    print("\n== 24. D-038: la conservación respeta el alcance ==")
+    d = SessionLocal()
+    for lid in (M2,):
+        l = d.get(Lease, lid); l.status = LeaseStatusEnum.ended; l.end_date = _d(2015, 1, 31)
+    q = d.get(Lease, Q1)
+    d.commit()
+    sd = lambda k: d.get(SharedDocument, F[k])
+    check("ligado a contrato terminado con fecha: vence a los 5 años",
+          _c38.vencimiento_documento(d, sd("own_nico")) == _d(2020, 1, 31))
+    check("privado del propietario: nunca vence", _c38.vencimiento_documento(d, sd("own_sin")) is None
+          and _c38.vencimiento_documento(d, sd("own_ambiguo")) is None)
+    check("contrato terminado sin terminated_at ni end_date: nunca vence (D-038)",
+          q.terminated_at is None and q.end_date is None
+          and _c38.vencimiento_documento(d, sd("inq_quique")) is None)
+    sin_alc = SharedDocument(property_id=d.get(SharedDocument, F["own_nico"]).property_id, account_id=cuenta_d,
+                             category="otro", file_name="sin-alcance.pdf", uploaded_by_user_id=NICO,
+                             source="web", lease_id=M2, scope=None,
+                             created_at=datetime(2014, 1, 1))
+    check("sin clasificar (scope NULL): nunca vence", _c38.vencimiento_documento(d, sin_alc) is None)
+    d.close()
+    # Con bytes reales: el privado sobrevive a la purga; el del contrato, no.
+    d = SessionLocal()
+    pp = d.get(Property, PD2)
+    ld = Lease(property_id=PD2, tenant_id=BETO, status=LeaseStatusEnum.active); d.add(ld); d.commit()
+    doc_c = servicio.guardar(d, user=d.get(User, OD), prop=pp, categoria="otro", datos=PDF,
+                             nombre="purga-contrato.pdf", lease=ld)
+    doc_p = servicio.guardar(d, user=d.get(User, OD), prop=pp, categoria="otro", datos=PDF,
+                             nombre="purga-privado.pdf")
+    ld.status = LeaseStatusEnum.ended; ld.end_date = _d(2015, 1, 31); d.commit()
+    DC, DP = doc_c.id, doc_p.id
+    d.close()
+    d = SessionLocal(); _c38.purgar_vencidos(d, hoy=_d(2099, 1, 1)); d.close()
+    check("purga: el del contrato vencido pierde los bytes (fila conservada)",
+          doc13(DC).withdrawn_reason == "conservación vencida (D-037)" and not en_disco13(DC))
+    check("purga: el privado del propietario en la misma casa sigue intacto",
+          doc13(DP).withdrawn_at is None and en_disco13(DP))
 
     print("\n== 21. Sin red ==")
     check("ninguna llamada a Meta en simulación",

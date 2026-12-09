@@ -186,6 +186,25 @@ def _ensure_columnas_d037(engine) -> None:
                     conn.execute(text(ddl))
 
 
+def _ensure_columnas_d038(engine) -> None:
+    """`shared_documents.scope` (D-038): de qué contrato es o si es privado.
+
+    Nullable y sin DEFAULT a propósito: un DEFAULT clasificaría de golpe todas
+    las filas viejas sin mirarlas. NULL significa «sin clasificar» y se trata
+    como privado (nadie más que el propietario lo ve) hasta que
+    `_clasificar_documentos` decida, en este mismo arranque.
+    `lease_id` ya existía (era la constancia del contrato vigente al subir).
+    """
+    if not engine.url.get_backend_name().startswith("sqlite"):
+        return
+    with engine.begin() as conn:
+        cols = {r[1] for r in conn.execute(text("PRAGMA table_info(shared_documents)"))}
+        if not cols:
+            return  # la tabla no existe todavía; create_all se encarga
+        if "scope" not in cols:
+            conn.execute(text("ALTER TABLE shared_documents ADD COLUMN scope VARCHAR(20)"))
+
+
 def _ensure_missing_indexes(engine) -> None:
     """Índices nuevos y deuda acumulada, todos con `IF NOT EXISTS`.
 
@@ -214,6 +233,8 @@ def _ensure_missing_indexes(engine) -> None:
         "ix_documents_ticket": "CREATE INDEX IF NOT EXISTS ix_documents_ticket ON documents (ticket_id)",
         "ix_documents_account_year": "CREATE INDEX IF NOT EXISTS ix_documents_account_year ON documents (account_id, fiscal_year)",
         "ix_ai_usage_account": "CREATE INDEX IF NOT EXISTS ix_ai_usage_account ON ai_usage (account_id)",
+        # D-038: el inquilino ve su expediente por `lease_id`.
+        "ix_shared_documents_lease_id": "CREATE INDEX IF NOT EXISTS ix_shared_documents_lease_id ON shared_documents (lease_id)",
     }
     unicos = {
         "ix_properties_site_ref": ("properties", "site_ref"),
@@ -459,6 +480,128 @@ def asegurar_cuenta_operadora(db, engine) -> Optional[int]:
     return cuenta.id
 
 
+# --- D-038: alcance de los documentos que ya existían ----------------------
+
+
+def _rol_de(user) -> Optional[str]:
+    rol = getattr(user, "role", None)
+    return getattr(rol, "value", rol)
+
+
+def _pudo_estar_activo(lease, momento) -> bool:
+    """¿Pudo `lease` estar activo en `momento`? Ante la duda, SÍ.
+
+    Solo descarta lo que los datos prueban: empezó después (`start_date`) o
+    terminó antes (`terminated_at`, que registra «Terminar»). La fecha pactada
+    (`end_date`) no prueba nada: el inquilino pudo quedarse de mes a mes. Un
+    contrato terminado sin `terminated_at` pudo estar activo en cualquier
+    momento; D-038 prohíbe deducir esa fecha de la bitácora.
+    """
+    if momento is None:
+        return True
+    if lease.start_date is not None and lease.start_date > momento.date():
+        return False
+    if lease.terminated_at is not None and lease.terminated_at < momento:
+        return False
+    return True
+
+
+def _alcance_de_fila(db, doc) -> tuple:
+    """`(scope, lease_id)` para una fila anterior a D-038. Nunca inventa.
+
+    - Subido por un **inquilino**: su contrato más reciente en esa casa (la
+      casa fija la cuenta). Sin contrato ahí: privado.
+    - Subido por el **propietario** (o un administrador): el contrato que
+      estaba activo en esa casa cuando se subió. La evidencia es el
+      `lease_id` que la plataforma escribió en ese momento (el arrendamiento
+      activo más reciente de la casa). Se acepta solo si:
+        * es de esa casa y los datos no lo contradicen (no empezó después ni
+          terminó antes de la subida), y
+        * ningún OTRO contrato de la casa pudo estar activo a la vez. Solo
+          cuentan los de id menor: uno de id mayor activo entonces habría sido
+          el elegido. Con dos posibles (cuartos rentados por separado, o un
+          contrato terminado sin fecha registrada) no se puede decidir.
+      Sin `lease_id` no había contrato activo al subir: privado.
+    - Cualquier duda (casa inexistente, cuenta cruzada, autor desconocido):
+      `privado_propietario`, lo más restrictivo.
+    """
+    from .models import Lease, Property, User
+
+    privado = ("privado_propietario", None)
+    prop = db.get(Property, doc.property_id)
+    if prop is None:
+        return privado
+    if (doc.account_id is not None and prop.account_id is not None
+            and doc.account_id != prop.account_id):
+        return privado
+    autor = db.get(User, doc.uploaded_by_user_id)
+    if autor is None:
+        return privado
+
+    if _rol_de(autor) == "tenant":
+        if (autor.account_id is not None and prop.account_id is not None
+                and autor.account_id != prop.account_id):
+            return privado
+        lease = (db.query(Lease)
+                 .filter(Lease.tenant_id == autor.id, Lease.property_id == prop.id)
+                 .order_by(Lease.id.desc()).first())
+        return ("contrato", lease.id) if lease is not None else privado
+
+    if not doc.lease_id:
+        return privado
+    lease = db.get(Lease, doc.lease_id)
+    if lease is None or lease.property_id != prop.id:
+        return privado
+    if not _pudo_estar_activo(lease, doc.created_at):
+        return privado
+    otros = (db.query(Lease)
+             .filter(Lease.property_id == prop.id, Lease.id < lease.id).all())
+    # Los de id menor ya existían al subir (los ids solo crecen). Si alguno
+    # pudo estar activo entonces, no se sabe para quién era: privado.
+    if any(_pudo_estar_activo(o, doc.created_at) for o in otros):
+        return privado
+    return ("contrato", lease.id)
+
+
+def _clasificar_documentos(SessionLocal) -> dict:
+    """Da alcance (D-038) a cada documento que aún no lo tiene. Idempotente.
+
+    Solo toca filas con `scope` NULL, así que la segunda corrida no hace nada
+    y una fila ya clasificada (o subida después de D-038) nunca se
+    reclasifica. No borra nada ni mueve bytes. Una sola transacción.
+    """
+    from .models import SharedDocument
+    from .security import audit
+
+    resumen = {"contrato": 0, "privado_propietario": 0}
+    db = SessionLocal()
+    try:
+        try:
+            pendientes = (db.query(SharedDocument)
+                          .filter(SharedDocument.scope.is_(None))
+                          .order_by(SharedDocument.id).all())
+        except Exception:  # noqa: BLE001 — sin tabla o sin columna: nada que hacer
+            db.rollback()
+            return resumen
+        for doc in pendientes:
+            alcance, lease_id = _alcance_de_fila(db, doc)
+            doc.scope = alcance
+            doc.lease_id = lease_id
+            resumen[alcance] += 1
+        if pendientes:
+            db.commit()
+            audit(db, None, "shared_document.alcance_d038", actor=None,
+                  object_type="shared_document",
+                  meta=(f"contrato={resumen['contrato']} "
+                        f"privado_propietario={resumen['privado_propietario']}"))
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+    return resumen
+
+
 # --- Verificación ------------------------------------------------------------
 
 
@@ -524,8 +667,13 @@ def migrar(engine, SessionLocal, verbose: bool = False) -> dict:
     _ensure_login_attempt_kind(engine)
     _ensure_columnas_e12(engine)
     _ensure_columnas_d037(engine)
+    _ensure_columnas_d038(engine)
     _ensure_missing_indexes(engine)
     resumen = _backfill_accounts(engine, SessionLocal)
+    # D-038. Fuera de la versión de esquema a propósito: depende de las
+    # cuentas ya repartidas y solo toca filas sin clasificar, así que corre en
+    # cada arranque sin costo y una fila que llegue tarde también se clasifica.
+    resumen["documentos_d038"] = _clasificar_documentos(SessionLocal)
     if verbose and not resumen["omitida"]:
         print(f"  [migración E9] cuentas creadas: {resumen['cuentas_creadas']}, "
               f"usuarios asignados: {resumen['usuarios_asignados']}, "
@@ -533,6 +681,10 @@ def migrar(engine, SessionLocal, verbose: bool = False) -> dict:
         if resumen["inquilinos_sin_cuenta"]:
             print(f"  [migración E9] inquilinos sin cuenta resoluble: "
                   f"{resumen['inquilinos_sin_cuenta']} (se dejaron en NULL)")
+    d038 = resumen["documentos_d038"]
+    if verbose and any(d038.values()):
+        print(f"  [migración D-038] documentos clasificados: contrato {d038['contrato']}, "
+              f"solo propietario {d038['privado_propietario']}")
     resumen["integridad"] = verificar_integridad_cuentas(SessionLocal)
     return resumen
 

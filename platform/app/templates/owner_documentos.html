@@ -1,85 +1,14 @@
 {% extends "base.html" %}
 {% block title %}Documentos — Aura Homes Cancún{% endblock %}
-{% block content %}
-<h1 class="page-title">Documentos</h1>
-<p class="muted">El expediente de cada casa, compartido con tu inquilino: los dos lo ven y los dos pueden subir. Tus comprobantes fiscales NO están aquí; siguen siendo solo tuyos.</p>
-
-{% if flash %}
-<div class="alert alert-{{ 'error' if flash.kind == 'error' else 'success' }}">{{ flash.message }}</div>
-{% endif %}
-{% if mock_mode %}
-<div class="alert alert-warning">Modo pruebas: sube solo archivos de prueba. Nada de identificaciones ni comprobantes reales.</div>
-{% endif %}
-
-{% if not props %}
-<div class="card"><p class="muted">Todavía no tienes casas registradas.</p></div>
-{% else %}
-<section class="card">
-  <h2>Subir un documento</h2>
-  {# Dos formularios, uno por camino, cada uno con UN archivo: no hay forma de
-     mandar los dos a la vez, y si una petición trae dos el servidor no guarda
-     ninguno (D-037). #}
-  <form method="post" action="/owner/documentos" enctype="multipart/form-data" class="form-grid">
-    {{ csrf_input(request) }}
-    <label>Casa
-      <select name="property_id" required>
-        {% for p in props %}<option value="{{ p.id }}"{% if propiedad == p.id|string %} selected{% endif %}>{{ p.title }}</option>{% endfor %}
-      </select>
-    </label>
-    <label>Tipo de documento
-      <select name="category" required>
-        {% for clave, nombre in categorias.items() %}<option value="{{ clave }}">{{ nombre }}</option>{% endfor %}
-      </select>
-    </label>
-    <label>Elegir archivo (PDF, JPG o PNG, hasta {{ max_mb }} MB)
-      <input type="file" name="archivo" accept="application/pdf,image/jpeg,image/png" required>
-    </label>
-    <div class="form-actions"><button class="btn btn-primary" type="submit">Subir archivo</button></div>
-  </form>
-  <h3>O tómale una foto con tu teléfono</h3>
-  <form method="post" action="/owner/documentos" enctype="multipart/form-data" class="form-grid">
-    {{ csrf_input(request) }}
-    <label>Casa
-      <select name="property_id" required>
-        {% for p in props %}<option value="{{ p.id }}"{% if propiedad == p.id|string %} selected{% endif %}>{{ p.title }}</option>{% endfor %}
-      </select>
-    </label>
-    <label>Tipo de documento
-      <select name="category" required>
-        {% for clave, nombre in categorias.items() %}<option value="{{ clave }}">{{ nombre }}</option>{% endfor %}
-      </select>
-    </label>
-    {# `capture="environment"` abre la cámara trasera del teléfono; es HTML,
-       no JavaScript. En un ordenador se comporta como un selector normal. #}
-    <label>Tomar foto
-      <input type="file" name="archivo" accept="image/*" capture="environment" required>
-    </label>
-    <div class="form-actions"><button class="btn btn-primary" type="submit">Subir foto</button></div>
-  </form>
-  <p class="hint">La foto se guarda sin su ubicación GPS. Los documentos se suben solo aquí: por WhatsApp no se reciben.</p>
-</section>
-
-<section class="card">
-  <form method="get" action="/owner/documentos" class="filters">
-    <label>Casa
-      <select name="propiedad">
-        <option value="">Todas</option>
-        {% for p in props %}<option value="{{ p.id }}"{% if propiedad == p.id|string %} selected{% endif %}>{{ p.title }}</option>{% endfor %}
-      </select>
-    </label>
-    <label class="checkbox-field"><input type="checkbox" name="retirados" value="1"{% if retirados %} checked{% endif %}> Ver también los retirados</label>
-    <button class="btn" type="submit">Filtrar</button>
-  </form>
-
+{% macro tabla_docs(docs, vacio) %}
   {% if not docs %}
-    <p class="muted">No hay documentos{% if propiedad %} en esta casa{% endif %}.</p>
+    <p class="muted">{{ vacio }}</p>
   {% else %}
   <table>
-    <thead><tr><th>Casa</th><th>Tipo</th><th>Archivo</th><th>Subió</th><th>Fecha</th><th></th></tr></thead>
+    <thead><tr><th>Tipo</th><th>Archivo</th><th>Subió</th><th>Fecha</th><th></th></tr></thead>
     <tbody>
       {% for d in docs %}
       <tr>
-        <td>{{ prop_names.get(d.property_id, '—') }}</td>
         <td>{{ etiqueta(d.category) }}</td>
         <td>
           {% if d.withdrawn_at %}
@@ -97,7 +26,7 @@
           <details>
             <summary>Retirar</summary>
             <form method="post" action="/owner/documentos/{{ d.id }}/retirar" class="inline-form"
-                  data-confirm="¿Retirar este documento? Dejará de verse para los dos; queda constancia de que existió.">
+                  data-confirm="¿Retirar este documento? Dejará de verse; queda constancia de que existió.">
               {{ csrf_input(request) }}
               <input name="motivo" required maxlength="300" placeholder="Motivo">
               <button class="btn btn-sm btn-danger" type="submit">Retirar</button>
@@ -110,6 +39,120 @@
     </tbody>
   </table>
   {% endif %}
+{% endmacro %}
+{% macro destino_select() %}
+    <label>¿Para quién es?
+      <select name="destino" required>
+        <option value="">Elige…</option>
+        {% for x in destinos %}<option value="{{ x.lease_id }}">Para el inquilino actual ({{ x.nombre }})</option>{% endfor %}
+        <option value="privado">Solo para mí (ningún inquilino lo ve)</option>
+      </select>
+    </label>
+{% endmacro %}
+{% block content %}
+<h1 class="page-title">Documentos</h1>
+<p class="muted">El expediente de cada casa. Cada inquilino ve solo los documentos de su propio contrato, mientras esté vigente; lo de inquilinos anteriores y lo que guardes «Solo para mí» lo ves únicamente tú. Tus comprobantes fiscales NO están aquí.</p>
+
+{% if flash %}
+<div class="alert alert-{{ 'error' if flash.kind == 'error' else 'success' }}">{{ flash.message }}</div>
+{% endif %}
+{% if mock_mode %}
+<div class="alert alert-warning">Modo pruebas: sube solo archivos de prueba. Nada de identificaciones ni comprobantes reales.</div>
+{% endif %}
+
+{% if not props %}
+<div class="card"><p class="muted">Todavía no tienes casas registradas.</p></div>
+{% else %}
+<section class="card">
+  <form method="get" action="/owner/documentos" class="filters">
+    <label>Casa
+      <select name="propiedad">
+        <option value="">Todas</option>
+        {% for p in props %}<option value="{{ p.id }}"{% if propiedad == p.id|string %} selected{% endif %}>{{ p.title }}</option>{% endfor %}
+      </select>
+    </label>
+    <label class="checkbox-field"><input type="checkbox" name="retirados" value="1"{% if retirados %} checked{% endif %}> Ver también los retirados</label>
+    <button class="btn" type="submit">Ver</button>
+  </form>
 </section>
+
+{% if casa %}
+<section class="card">
+  <h2>Subir un documento a {{ casa.title }}</h2>
+  {% if not destinos %}
+  <p class="hint">Esta casa no tiene inquilino con contrato vigente: lo que subas queda solo para ti.</p>
+  {% endif %}
+  {# Dos formularios, uno por camino, cada uno con UN archivo: no hay forma de
+     mandar los dos a la vez, y si una petición trae dos el servidor no guarda
+     ninguno (D-037). La casa va fija; el contrato elegido se valida en el
+     servidor (D-038). #}
+  <form method="post" action="/owner/documentos" enctype="multipart/form-data" class="form-grid">
+    {{ csrf_input(request) }}
+    <input type="hidden" name="property_id" value="{{ casa.id }}">
+    {{ destino_select() }}
+    <label>Tipo de documento
+      <select name="category" required>
+        {% for clave, nombre in categorias.items() %}<option value="{{ clave }}">{{ nombre }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Elegir archivo (PDF, JPG o PNG, hasta {{ max_mb }} MB)
+      <input type="file" name="archivo" accept="application/pdf,image/jpeg,image/png" required>
+    </label>
+    <div class="form-actions"><button class="btn btn-primary" type="submit">Subir archivo</button></div>
+  </form>
+  <h3>O tómale una foto con tu teléfono</h3>
+  <form method="post" action="/owner/documentos" enctype="multipart/form-data" class="form-grid">
+    {{ csrf_input(request) }}
+    <input type="hidden" name="property_id" value="{{ casa.id }}">
+    {{ destino_select() }}
+    <label>Tipo de documento
+      <select name="category" required>
+        {% for clave, nombre in categorias.items() %}<option value="{{ clave }}">{{ nombre }}</option>{% endfor %}
+      </select>
+    </label>
+    {# `capture="environment"` abre la cámara trasera del teléfono; es HTML,
+       no JavaScript. En un ordenador se comporta como un selector normal. #}
+    <label>Tomar foto
+      <input type="file" name="archivo" accept="image/*" capture="environment" required>
+    </label>
+    <div class="form-actions"><button class="btn btn-primary" type="submit">Subir foto</button></div>
+  </form>
+  <p class="hint">La foto se guarda sin su ubicación GPS. Los documentos se suben solo aquí: por WhatsApp no se reciben.</p>
+</section>
+{% else %}
+<p class="hint">Para subir un documento, elige primero la casa.</p>
+{% endif %}
+
+{% if not grupos %}
+<div class="card"><p class="muted">No hay documentos en esta casa.</p></div>
+{% endif %}
+{% for g in grupos %}
+<section class="card">
+  <h2>{{ g.prop.title }}</h2>
+  {% if not casa %}<p><a href="/owner/documentos?propiedad={{ g.prop.id }}">Subir un documento a esta casa</a></p>{% endif %}
+
+  {% for a in g.actuales %}
+  <h3>Inquilino actual: {{ a.inquilino.name if a.inquilino else '—' }}</h3>
+  <p class="meta">Contrato vigente{% if a.lease.start_date %} desde el {{ a.lease.start_date.strftime('%d/%m/%Y') }}{% endif %}. Lo ven tú y este inquilino.</p>
+  {{ tabla_docs(a.docs, "Todavía no hay documentos en este contrato.") }}
+  {% else %}
+  <h3>Inquilino actual</h3>
+  <p class="muted">Esta casa no tiene inquilino con contrato vigente.</p>
+  {% endfor %}
+
+  <h3>Solo para mí</h3>
+  <p class="meta">Ningún inquilino los ve.</p>
+  {{ tabla_docs(g.privados, "No hay documentos privados en esta casa.") }}
+
+  <h3>Inquilinos anteriores</h3>
+  {% for x in g.anteriores %}
+  <h4>{{ x.inquilino.name if x.inquilino else 'Contrato no identificado' }}{% if x.lease %} · {% if x.lease.start_date %}del {{ x.lease.start_date.strftime('%d/%m/%Y') }}{% else %}inicio no registrado{% endif %} {% if x.fin %}al {{ x.fin.strftime('%d/%m/%Y') }}{% else %}· fecha de término no registrada{% endif %}{% endif %}</h4>
+  <p class="meta">Contrato terminado: solo lo ves tú. Puedes descargar o retirar con motivo; ya no se sube nada aquí.</p>
+  {{ tabla_docs(x.docs, "") }}
+  {% else %}
+  <p class="muted">No hay documentos de inquilinos anteriores.</p>
+  {% endfor %}
+</section>
+{% endfor %}
 {% endif %}
 {% endblock %}

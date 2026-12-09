@@ -435,6 +435,36 @@ with TestClient(app) as c:
         with TestClient(app):
             pass
         check("apagada: el arranque tampoco borra", foto_en_disco(FS) and fila(FS).purged_at is None)
+        # Idempotencia del ensayo `migrate --simular`: mismo conteo -> ninguna fila nueva.
+        def n_conteos():
+            d_ = SessionLocal()
+            n_ = d_.query(AuditLog).filter(AuditLog.action == "conservacion.conteo").count()
+            d_.close(); return n_
+        n0 = n_conteos()
+        db = SessionLocal(); conservacion.al_arrancar(db); db.close()
+        db = SessionLocal(); conservacion.al_arrancar(db); db.close()
+        with TestClient(app):
+            pass
+        check("conteo en seco: arranques seguidos con el mismo estado no escriben otra fila",
+              n_conteos() == n0, f"({n0} -> {n_conteos()})")
+        db = SessionLocal()
+        tks2 = MaintenanceTicket(property_id=PROP_ID, reported_by_user_id=OWNER_ID, title="Seco 2",
+                                 status=TicketStatusEnum.resolved, resolved_at=_dt(2012, 1, 1))
+        db.add(tks2); db.commit()
+        fs2 = TicketPhoto(ticket_id=tks2.id,
+                          **uploads.save_ticket_photo_bytes(jpeg_bytes(400, 300), tks2.id, OWNER_ID))
+        fs2.created_at = _dt(2011, 12, 1)
+        db.add(fs2); db.commit(); db.close()
+        db = SessionLocal(); r2 = conservacion.al_arrancar(db); db.close()
+        db = SessionLocal()
+        cont2 = (db.query(AuditLog).filter(AuditLog.action == "conservacion.conteo")
+                 .order_by(AuditLog.id.desc()).first())
+        db.close()
+        check("conteo en seco: si cambia el conteo, escribe UNA fila nueva con los números nuevos",
+              n_conteos() == n0 + 1 and r2.fotos == r.fotos + 1
+              and f"fotos={r2.fotos}" in (cont2.meta or ""), f"({n0} -> {n_conteos()}, {r2})")
+        db = SessionLocal(); conservacion.al_arrancar(db); db.close()
+        check("conteo en seco: y con ese nuevo estado tampoco repite", n_conteos() == n0 + 1)
     finally:
         _con_env(**viejos)
     viejos = _con_env(CONSERVACION_PURGA_ACTIVA="true")

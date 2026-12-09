@@ -32,13 +32,17 @@ fijo, sin horario de verano desde 2015), no la de UTC. `vence` es el
 aniversario (fin + 5 años) y es el **primer día en que se puede purgar**: se
 conserva hasta el día anterior inclusive. Ver `puede_purgarse`.
 
-Documentos compartidos:
-- Subido por un **inquilino**: 5 años desde el fin de su contrato más
-  reciente en esa casa (renovaciones incluidas).
-- Subido por el **propietario**: si quedó ligado a un contrato (`lease_id`)
-  de esa casa, igual, con el inquilino de ese contrato. Si no hay contrato
-  de referencia, **no se purga automáticamente**: depende de qué ve un
-  inquilino nuevo del expediente (Opción A/B), que el CEO aún no decide.
+Documentos compartidos (alcance de D-038):
+- **Ligado a un contrato** (`scope = "contrato"`, lo haya subido el
+  inquilino o el propietario): 5 años desde el fin del contrato más reciente
+  del inquilino de ESE contrato en esa casa (renovaciones incluidas, con las
+  reglas de arriba).
+- **Privado del propietario** (`scope = "privado_propietario"`): **nunca se
+  purga automáticamente**. No hay contrato del que contar.
+- Sin clasificar (`scope` NULL) o con un contrato que no cuadra: nada.
+- **Contratos terminados sin `terminated_at` ni `end_date`** (los anteriores a
+  la columna): nunca disparan la purga. D-038: no se rellena esa fecha desde
+  la bitácora; si un día se quiere purgarlos, el propietario la captura.
 
 Fotos de tickets (todas las del ticket, de cualquier fase):
 - Un ticket **abierto nunca** se purga.
@@ -209,17 +213,16 @@ def vencimiento_documento(db, doc: SharedDocument) -> Optional[date]:
     cuenta = _cuenta_de_casa(db, doc.property_id)
     if doc.account_id is not None and doc.account_id != cuenta:
         return None  # el documento no cuadra con la cuenta de su casa: no se toca
-    autor = db.get(User, doc.uploaded_by_user_id)
-    if _rol(autor) == "tenant":
-        inquilino = autor.id
-    else:
-        # Propietario (o administrador): solo con contrato de referencia de
-        # esa casa; cuenta el plazo del inquilino de ese contrato, renovaciones
-        # incluidas. Sin contrato no se purga — abierto (Opción A/B del CEO).
-        lease = _contrato_de_la_casa(db, db.get(Lease, doc.lease_id) if doc.lease_id else None,
-                                     doc.property_id, cuenta)
-        inquilino = lease.tenant_id if lease is not None else None
-    fin = fin_del_inquilino_en_casa(db, inquilino, doc.property_id, cuenta)
+    # D-038: el alcance decide, no quién lo subió. Solo lo ligado a un
+    # contrato tiene un plazo; lo privado del propietario y lo que aún no se
+    # clasificó no se purgan nunca de forma automática.
+    if doc.scope != "contrato" or not doc.lease_id:
+        return None
+    lease = _contrato_de_la_casa(db, db.get(Lease, doc.lease_id), doc.property_id, cuenta)
+    if lease is None:
+        return None
+    # El plazo del inquilino de ESE contrato en esa casa, renovaciones incluidas.
+    fin = fin_del_inquilino_en_casa(db, lease.tenant_id, doc.property_id, cuenta)
     return sumar_anios(fin, PLAZO_ANIOS) if fin else None
 
 
@@ -436,8 +439,10 @@ def purgar_vencidos(db, hoy: Optional[date] = None, en_seco: bool = False) -> Re
 def al_arrancar(db, hoy: Optional[date] = None) -> Resultado:
     """Lo que corre en cada arranque: purga si está activa; si no, conteo en seco.
 
-    El conteo en seco queda en el log y en la bitácora (`conservacion.conteo`,
-    con los números), para que se pueda ver qué borraría antes de encenderla.
+    El conteo en seco queda en el log en cada arranque y en la bitácora
+    (`conservacion.conteo`, con los números) **solo cuando cambia** respecto al
+    último conteo registrado: así dos arranques sobre el mismo estado no
+    cambian la base y el ensayo `migrate --simular` puede exigir idempotencia.
     """
     from .security import audit
 
@@ -447,9 +452,21 @@ def al_arrancar(db, hoy: Optional[date] = None) -> Resultado:
         log.warning("Conservación D-037 APAGADA (%s): no se borra nada. Se purgarían %d "
                     "documentos y %d fotos.", VARIABLE_INTERRUPTOR, res.documentos, res.fotos)
         try:
-            audit(db, None, "conservacion.conteo", actor=None, object_type="conservacion",
-                  meta=f"en_seco documentos={res.documentos} fotos={res.fotos} "
-                       f"errores={len(res.errores)}")
+            meta = (f"en_seco documentos={res.documentos} fotos={res.fotos} "
+                    f"errores={len(res.errores)}")
+            # Solo si cambió respecto al último conteo registrado: con los
+            # mismos números, otra fila no dice nada nuevo y haría que dos
+            # arranques seguidos sobre el mismo estado cambien la base (el
+            # ensayo `migrate --simular` lo marcaría, con razón, como no
+            # idempotente). El log del proceso sí sale en cada arranque.
+            from .models import AuditLog
+
+            ultimo = (db.query(AuditLog.meta)
+                      .filter(AuditLog.action == "conservacion.conteo")
+                      .order_by(AuditLog.id.desc()).first())
+            if ultimo is None or ultimo[0] != meta:
+                audit(db, None, "conservacion.conteo", actor=None, object_type="conservacion",
+                      meta=meta)
         except Exception:  # noqa: BLE001 — nunca tumba el arranque
             log.exception("No se pudo registrar el conteo en seco de conservación")
     return res

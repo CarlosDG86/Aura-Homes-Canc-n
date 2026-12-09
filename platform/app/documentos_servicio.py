@@ -14,10 +14,21 @@ contrato) vive en `conservacion.py`.
 
 `documents` guarda los comprobantes fiscales del propietario, y
 `scoping.scoped_documents` impide a propósito que el inquilino vea uno solo.
-El expediente tiene la regla contraria —todo lo que hay en él lo ven las dos
-partes—, así que vive en su propia tabla (`shared_documents`) con su propia
-función de alcance. Un documento fiscal nunca aparece aquí ni al revés: no hay
-ninguna consulta que cruce las dos tablas.
+El expediente es lo que se comparte con el inquilino, así que vive en su
+propia tabla (`shared_documents`) con su propia función de alcance. Un
+documento fiscal nunca aparece aquí ni al revés: no hay ninguna consulta que
+cruce las dos tablas.
+
+## D-038: cada documento es de un contrato o privado del propietario
+
+- Lo que sube un **inquilino** queda en su contrato activo en esa casa
+  (`scope="contrato"`). Sin contrato activo no puede subir.
+- Lo que sube el **propietario** va a donde él elija: al contrato activo de
+  esa casa («Para el inquilino actual») o «Solo para mí»
+  (`scope="privado_propietario"`, sin `lease_id`). El contrato se valida aquí
+  otra vez aunque la ruta ya lo haya hecho: activo, de ESA casa y de ESA
+  cuenta.
+- No existe un documento «de la casa» para todos los inquilinos sucesivos.
 
 ## Reglas
 
@@ -28,7 +39,9 @@ ninguna consulta que cruce las dos tablas.
 - Retirar no borra la fila: queda quién, cuándo y por qué. Los bytes sí se
   borran, igual que con los comprobantes.
 - Cada alta avisa a la otra parte: en la bandeja de la plataforma y, si tiene
-  WhatsApp vinculado, por plantilla. El aviso nunca tumba la subida.
+  WhatsApp vinculado, por plantilla. El aviso nunca tumba la subida. Un
+  documento «Solo para mí» no avisa a nadie; uno ligado a un contrato avisa
+  solo al inquilino de ESE contrato.
 """
 from __future__ import annotations
 
@@ -41,7 +54,7 @@ from fastapi import HTTPException
 
 from . import docstore
 from .models import Lease, LeaseStatusEnum, Message, Property, SharedDocument, User
-from .scoping import active_lease_of, owner_of_property
+from .scoping import owner_of_property
 from .security import audit
 
 #: Categorías [CEO]: clave estable en la base, etiqueta para mostrar. La clave
@@ -61,6 +74,11 @@ CATEGORIAS = {
 MAX_POR_CASA = int(os.environ.get("SHARED_DOCS_MAX_PER_PROPERTY", "100"))
 
 FUENTES = ("web", "whatsapp")
+
+#: Alcances (D-038). Texto estable en la base.
+ALCANCE_CONTRATO = "contrato"
+ALCANCE_PRIVADO = "privado_propietario"
+ALCANCES = (ALCANCE_CONTRATO, ALCANCE_PRIVADO)
 
 log = logging.getLogger("aura.documentos")
 
@@ -90,11 +108,13 @@ def activos_de_casa_en_transaccion(db, property_id: int) -> int:
             .count())
 
 
-def _arrendamientos_activos(db, property_id: int) -> List[Lease]:
-    """Arrendamientos activos de una casa, para elegir a quién avisar.
+def arrendamientos_activos(db, property_id: int) -> List[Lease]:
+    """Arrendamientos activos de una casa («inquilino actual»).
 
     Consulta por `property_id` de una casa que el llamador YA validó con
-    `scoping`; no es un filtro de pertenencia, es «quién vive aquí».
+    `scoping`; no es un filtro de pertenencia, es «quién vive aquí». Puede
+    haber más de uno (cuartos rentados por separado): cada uno es un
+    expediente aparte (D-038).
     """
     return (db.query(Lease)
             .filter(Lease.property_id == property_id,
@@ -103,9 +123,42 @@ def _arrendamientos_activos(db, property_id: int) -> List[Lease]:
             .all())
 
 
+def contrato_valido_para(db, lease: Optional[Lease], prop: Property) -> bool:
+    """¿`lease` es un contrato ACTIVO de ESA casa y de ESA cuenta? (D-038).
+
+    La cuenta se mira por la casa del contrato: un contrato de otra casa ya
+    falla antes, pero si un dato corrupto dejara dos casas con el mismo id de
+    cuenta cruzado, la comparación explícita lo atrapa igual.
+    """
+    if lease is None or lease.property_id != prop.id:
+        return False
+    if lease.status != LeaseStatusEnum.active:
+        return False
+    casa = db.get(Property, lease.property_id)
+    return casa is not None and casa.account_id == prop.account_id
+
+
+def _contrato_del_inquilino(db, user: User, prop: Property) -> Optional[Lease]:
+    """El contrato activo de este inquilino en ESTA casa, o `None`."""
+    return (db.query(Lease)
+            .filter(Lease.tenant_id == user.id,
+                    Lease.property_id == prop.id,
+                    Lease.status == LeaseStatusEnum.active)
+            .order_by(Lease.id.desc())
+            .first())
+
+
 def guardar(db, *, user: User, prop: Property, categoria: str, datos: bytes,
-            nombre: Optional[str], source: str = "web", request=None) -> SharedDocument:
+            nombre: Optional[str], source: str = "web", request=None,
+            lease: Optional[Lease] = None) -> SharedDocument:
     """Valida, guarda y avisa. `prop` ya viene validada por quien llama.
+
+    A dónde va (D-038):
+    - inquilino: SIEMPRE a su contrato activo en `prop`; `lease` se ignora.
+      Sin contrato activo ahí, 404 (es lo mismo que «esta casa no es tuya»).
+    - propietario o administrador: a `lease` si viene (tiene que ser el
+      contrato activo de ESA casa y cuenta; si no, 400 y no se guarda nada),
+      o «Solo para mí» si `lease` es `None`.
 
     Lanza `HTTPException(400)` con un mensaje concreto si el archivo no sirve
     o la casa está llena: quien sube tiene que poder corregirlo solo.
@@ -114,24 +167,28 @@ def guardar(db, *, user: User, prop: Property, categoria: str, datos: bytes,
         categoria = "otro"
     if source not in FUENTES:
         source = "web"
-    if activos_de_casa(db, prop.id) >= MAX_POR_CASA:
-        raise HTTPException(
-            status_code=400,
-            detail=(f"El expediente de esta casa ya tiene {MAX_POR_CASA} documentos. "
-                    "Retira alguno que ya no haga falta antes de subir otro."))
-
-    meta = docstore.guardar_bytes_expediente(datos, prop.id, nombre)
 
     rol = getattr(getattr(user, "role", None), "value", None)
     if rol == "tenant":
-        lease = active_lease_of(db, user)
-    else:
-        activos = _arrendamientos_activos(db, prop.id)
-        lease = activos[0] if activos else None
+        lease = _contrato_del_inquilino(db, user, prop)
+        if lease is None:
+            raise HTTPException(status_code=404, detail="No encontrado")
+    elif lease is not None and not contrato_valido_para(db, lease, prop):
+        raise HTTPException(
+            status_code=400,
+            detail=("Ese contrato ya no está vigente en esta casa. Recarga la página y "
+                    "elige otra vez para quién es el documento."))
+    alcance = ALCANCE_CONTRATO if lease is not None else ALCANCE_PRIVADO
+
+    if activos_de_casa(db, prop.id) >= MAX_POR_CASA:
+        raise HTTPException(status_code=400, detail=_mensaje_tope(rol))
+
+    meta = docstore.guardar_bytes_expediente(datos, prop.id, nombre)
 
     doc = SharedDocument(
         property_id=prop.id,
-        lease_id=lease.id if lease and lease.property_id == prop.id else None,
+        lease_id=lease.id if lease is not None else None,
+        scope=alcance,
         account_id=prop.account_id,
         category=categoria,
         source=source,
@@ -149,16 +206,26 @@ def guardar(db, *, user: User, prop: Property, categoria: str, datos: bytes,
     if activos_de_casa_en_transaccion(db, prop.id) > MAX_POR_CASA:
         db.rollback()
         docstore.borrar_bytes(meta["stored_path"])
-        raise HTTPException(
-            status_code=400,
-            detail=(f"El expediente de esta casa ya tiene {MAX_POR_CASA} documentos. "
-                    "Retira alguno que ya no haga falta antes de subir otro."))
+        raise HTTPException(status_code=400, detail=_mensaje_tope(rol))
     db.commit()
     db.refresh(doc)
     audit(db, request, "shared_document.upload", actor=user, object_type="shared_document",
-          object_id=doc.id, meta=f"property={prop.id} category={categoria} via={source}")
+          object_id=doc.id,
+          meta=(f"property={prop.id} category={categoria} via={source} scope={alcance}"
+                + (f" lease={doc.lease_id}" if doc.lease_id else "")))
     avisar_otra_parte(db, doc, user, prop)
     return doc
+
+
+def _mensaje_tope(rol: Optional[str]) -> str:
+    """El tope es por casa [CEO]. Al inquilino no se le dice cuántos hay: parte
+    de ellos son de contratos anteriores o privados del propietario, que no
+    ve (D-038), y tampoco puede retirarlos."""
+    if rol == "tenant":
+        return ("No se pudo guardar: el expediente de la casa llegó a su límite. "
+                "Avísale a tu propietario.")
+    return (f"El expediente de esta casa ya tiene {MAX_POR_CASA} documentos. "
+            "Retira alguno que ya no haga falta antes de subir otro.")
 
 
 def avisar_otra_parte(db, doc: SharedDocument, autor: User, prop: Property) -> None:
@@ -174,8 +241,13 @@ def avisar_otra_parte(db, doc: SharedDocument, autor: User, prop: Property) -> N
         rol = getattr(getattr(autor, "role", None), "value", None)
         if rol == "tenant":
             destinatarios = [owner_of_property(db, prop.id)]
+        elif doc.scope == ALCANCE_CONTRATO and doc.lease_id:
+            # D-038: solo el inquilino de ESE contrato, y solo si sigue activo.
+            lease = db.get(Lease, doc.lease_id)
+            destinatarios = ([db.get(User, lease.tenant_id)]
+                             if contrato_valido_para(db, lease, prop) else [])
         else:
-            destinatarios = [db.get(User, l.tenant_id) for l in _arrendamientos_activos(db, prop.id)]
+            destinatarios = []  # «Solo para mí»: no hay a quién avisar
         etiqueta = etiqueta_categoria(doc.category)
         for d in destinatarios:
             if d is None or d.id == autor.id:

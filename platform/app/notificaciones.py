@@ -210,9 +210,11 @@ def notificar_documento(db, doc, autor: User, destinatario: User, prop: Property
                         mensaje: Optional[Message] = None) -> bool:
     """Avisa a la otra parte de que hay un documento nuevo en el expediente.
 
-    Quién es «la otra parte» lo decide `documentos_servicio` (el propietario de
-    la casa, o los inquilinos con arrendamiento activo en ella); aquí solo se
-    comprueba que tenga un vínculo activo.
+    Quién es «la otra parte» lo decide `documentos_servicio` (D-038): si sube
+    el inquilino, el propietario de la casa; si el propietario liga el
+    documento a un contrato, solo el inquilino de ESE contrato (y solo si
+    sigue activo); un documento «Solo para mí» no avisa a nadie. Aquí solo se
+    comprueba que el destinatario tenga un vínculo activo.
 
     El aviso se cuelga del `Message` de la bandeja cuando lo hay, no del
     documento: así, si la persona responde deslizando el aviso, su respuesta

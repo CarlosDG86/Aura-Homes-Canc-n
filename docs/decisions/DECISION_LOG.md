@@ -530,6 +530,31 @@ pendiente, 2026-12-08).
   su contrato más reciente en esa casa (misma cuenta); si tiene alguno vigente ahí, nada suyo
   se purga. Los contratos en otra casa no cuentan.
 
+### D-038 · Cada inquilino ve solo los documentos de su contrato; los anteriores, solo el propietario (2026-12-08)
+
+Respuesta del CEO a la Opción A/B del expediente compartido (hallazgo A1/A2 de QA, 2026-12-04).
+
+- **Cada inquilino ve únicamente los documentos de su propio contrato.** Un inquilino nuevo no
+  ve nada de los inquilinos anteriores (ni su INE, ni sus recibos, ni su contrato).
+- **Los documentos de contratos anteriores pasan a una sección aparte que solo ve el
+  propietario** («Inquilinos anteriores»). Se conservan con el plazo de D-037; no se borran al
+  terminar el contrato.
+- Lo que sube el propietario queda ligado a un contrato (lo ve ese inquilino) o es privado del
+  propietario (no lo ve ningún inquilino). **No existe por ahora un documento «de la casa»
+  visible para todos los inquilinos sucesivos**: el CEO pidió «solo sus documentos». Si se quiere
+  compartir un reglamento con cada inquilino nuevo, se sube a su contrato. Si más adelante se
+  quiere ese alcance, es una decisión nueva.
+
+**Por qué:** una INE o un recibo de un inquilino son datos personales suyos; mostrárselos al
+siguiente inquilino es una divulgación sin consentimiento.
+
+**Contratos terminados antes de 2026-12-08 sin fecha real de término** (CEO: «como veas
+conveniente para mayor seguridad»): **no se rellena la fecha desde la bitácora.** Esos contratos
+quedan fuera de la purga automática y sus documentos se conservan. *Por qué:* deducir una fecha
+de la bitácora podría adelantar el borrado de un archivo que no se recupera, y el plazo aún no lo
+confirma el abogado; conservar es lo reversible. Si un día se quiere purgarlos, el propietario
+captura la fecha a mano.
+
 ---
 
 ## D-017 · Pospuesta — SUPERADA por la orden del 2026-10-14
