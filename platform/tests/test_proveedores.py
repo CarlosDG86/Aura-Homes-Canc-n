@@ -114,12 +114,12 @@ with TestClient(app) as boot:
     print("\n== 3. La puerta legal D-016 se aplica campo por campo ==")
     r = crear_proveedor(c, "Con correo real", email="plomero@gmail.com")
     check("un correo real se rechaza en pruebas", r.status_code == 400, f"-> {r.status_code}")
-    r = crear_proveedor(c, "Con teléfono real", phone="+52 998 123 4567")
+    r = crear_proveedor(c, "Con teléfono real", phone="+44 7700 900123")
     check("un teléfono real se rechaza", r.status_code == 400, f"-> {r.status_code}")
     r = crear_proveedor(c, "Con RFC", tax_id="XAXX010101000")
     check("el RFC no se captura en pruebas", r.status_code == 400, f"-> {r.status_code}")
     # El agujero que el guard de texto libre viene a tapar.
-    r = crear_proveedor(c, "Con nota", notes="Llámalo al 9981234567 y verás")
+    r = crear_proveedor(c, "Con nota", notes="Llámalo al +44 7700 900123 y verás")
     check("un teléfono escondido en la nota también se rechaza",
           r.status_code == 400, f"-> {r.status_code}")
     r = crear_proveedor(c, "Con nota 2", notes="Escríbele a juan@gmail.com")

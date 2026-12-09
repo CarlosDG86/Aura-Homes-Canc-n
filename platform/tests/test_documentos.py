@@ -9,9 +9,13 @@ Base desechable, simulación, sin red. Cubre:
   extensión real), tope por casa, cabeceras `attachment`;
 - retirar: permisos, motivo obligatorio, la fila se queda, los bytes no;
 - avisos a la otra parte (bandeja + plantilla) y que un fallo no tumba nada;
-- WhatsApp: PDF del inquilino, foto que va a documentos o a reporte, selector
-  de casa del propietario, cancelar, PDF durante un reporte, caducidad,
-  interruptor del módulo de inquilinos, límites de los mensajes de lista;
+- D-037: WhatsApp ya no guarda documentos (enlace a «Documentos», nada en
+  disco ni en la base), tomar foto con la cámara desde la página (y qué pasa
+  si llegan dos archivos), conservación de 5 años desde el fin del contrato
+  (bytes fuera, fila conservada; nada antes ni con contrato vigente);
+- interruptor del módulo de inquilinos;
+- correcciones de QA a la conservación: «Terminar» registra la fecha real
+  (A1), borrado fallido no se marca (M2), contrato de otra casa/cuenta (B2);
 - simulador y CSP de las pantallas nuevas;
 - ni una llamada de red.
 """
@@ -24,6 +28,9 @@ os.environ["UPLOAD_DIR"] = os.path.join(TMP, "uploads")
 os.environ["APP_ENV"] = "dev"
 os.environ["DATA_MODE"] = "mock"
 os.environ["TENANT_MODULE_ENABLED"] = "true"
+# Base desechable (no es platform-mock.db): la purga de conservacion solo
+# corre al arrancar si se pide explicitamente (N2 de QA).
+os.environ["CONSERVACION_PURGA_ACTIVA"] = "true"
 os.environ.pop("ANTHROPIC_API_KEY", None)
 os.environ["WHATSAPP_MOCK_ALLOW_AI"] = ""
 SECRETO = "secreto-de-prueba"
@@ -32,6 +39,7 @@ os.environ["WHATSAPP_VERIFY_TOKEN"] = "token-de-saludo"
 os.environ["WHATSAPP_PHONE_NUMBER_ID"] = ""
 os.environ["WHATSAPP_TOKEN"] = ""
 os.environ["WHATSAPP_DISPLAY_NUMBER"] = ""
+os.environ["PUBLIC_BASE_URL"] = ""
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 from fastapi.testclient import TestClient
@@ -192,7 +200,7 @@ def pdf_media(datos=PDF, mime="application/pdf"):
 
 def espera_vacia():
     carpeta = os.path.join(os.environ["UPLOAD_DIR"], "whatsapp-pendientes")
-    return not os.path.isdir(carpeta) or not [f for f in os.listdir(carpeta) if ".doc-" in f]
+    return not os.path.isdir(carpeta) or not os.listdir(carpeta)
 
 
 with TestClient(app) as c:
@@ -482,168 +490,211 @@ with TestClient(app) as c:
           not p["cuerpo"].startswith("{{") and not p["cuerpo"].rstrip().endswith("}}")
           and all(f"{{{{{i}}}}}" in p["cuerpo"] for i in (1, 2, 3)) and len(p["ejemplo"]) == 3)
 
-    print("\n== 8. WhatsApp: inquilino manda un PDF ==")
+    print("\n== 8. WhatsApp ya no guarda documentos (D-037) ==")
+    def disco():
+        raiz = os.environ["UPLOAD_DIR"]
+        return sorted(os.path.relpath(os.path.join(r, f), raiz)
+                      for r, _ds, fs in os.walk(raiz) for f in fs)
+    antes, antes_disco = n_docs(), disco()
     rows = escribir(c, 3, documento=pdf_media(), nombre="recibo-abril.pdf")
-    ids = [b["id"] for b in meta_de(a(rows, 3)[-1]).get("botones", [])]
-    check("PDF en el menú: Guardar documento / Cancelar (sin reportar)",
-          ids == ["d_guardar", "r_cancelar"], f"({ids})")
-    check("estado d_que con el archivo apartado", estado_de(3)[0] == "d_que" and not espera_vacia())
-    rows = escribir(c, 3, boton="d_guardar")
-    lista = meta_de(a(rows, 3)[-1]).get("lista") or {}
-    filas = lista.get("filas") or []
-    check("lista de categorías (7 filas)", len(filas) == 7 and filas[0]["id"] == "d_cat_contrato")
-    check("límites de Meta: <=10 filas, título <=24, botón <=20",
-          len(filas) <= 10 and all(len(f["titulo"]) <= 24 for f in filas)
-          and len(lista.get("boton", "")) <= 20)
-    rows = escribir(c, 3, lista="d_cat_recibo")
-    ult = a(rows, 3)[-1]
-    check("pide confirmar nombrando categoría y casa",
-          "Recibo de pago" in ult.body and "Casa Palmas" in ult.body
-          and [b["id"] for b in meta_de(ult)["botones"]] == ["d_confirmar", "r_cancelar"])
-    antes = n_docs()
-    rows = escribir(c, 3, boton="d_confirmar")
-    nuevo = ultimo_doc()
-    check("se guarda con source=whatsapp", n_docs() == antes + 1 and nuevo.source == "whatsapp"
-          and nuevo.category == "recibo" and nuevo.property_id == PA1
-          and nuevo.uploaded_by_user_id == TA and nuevo.file_name == "recibo-abril.pdf")
-    check("confirma y vuelve al menú", "Listo, guardé" in texto_de(a(rows, 3)) and estado_de(3)[0] == "menu")
-    check("avisa al propietario por plantilla",
-          any(meta_de(x).get("plantilla") == "aura_documento_nuevo" for x in a(rows, 1)))
-    check("la carpeta de espera queda limpia", espera_vacia())
-    check("el propietario lo descarga en la web",
-          coa.get(f"/owner/documentos/{nuevo.id}/descargar").content == PDF)
-    # Un Word por WhatsApp
-    rows = escribir(c, 3, documento=pdf_media(b"PK\x03\x04zip", "application/msword"),
-                    mime="application/msword", nombre="contrato.docx")
-    check("Word por WhatsApp -> solo PDF, JPG o PNG",
-          "Solo puedo guardar PDF, JPG o PNG" in texto_de(rows) and estado_de(3)[0] == "menu")
-    rows = escribir(c, 3, documento=pdf_media(EXE), nombre="factura.pdf")
-    check("«PDF» que no lo es por bytes -> rechazado al llegar",
-          "No puedo guardar ese archivo" in texto_de(rows) and estado_de(3)[0] == "menu")
-
-    print("\n== 9. WhatsApp: foto del inquilino, documento o reporte ==")
+    tx = texto_de(a(rows, 3))
+    check("PDF del inquilino -> no se guarda y dice dónde subirlo",
+          "no recibo documentos" in tx and "Documentos" in tx, f"({tx[:100]!r})")
+    check("sin botones del flujo retirado",
+          all(b["id"] not in ("d_guardar", "d_reportar") for b in meta_de(a(rows, 3)[-1]).get("botones", [])))
+    check("ni fila en el expediente ni archivo en disco", n_docs() == antes and disco() == antes_disco)
+    check("la conversación sigue en el menú", estado_de(3)[0] == "menu")
     rows = escribir(c, 3, imagen=pdf_media(jpeg_con_gps(), "image/jpeg"))
-    ids = [b["id"] for b in meta_de(a(rows, 3)[-1]).get("botones", [])]
-    check("foto en el menú: Guardar / Reportar / Cancelar",
-          ids == ["d_guardar", "d_reportar", "r_cancelar"], f"({ids})")
-    titulos = [b["titulo"] for b in meta_de(a(rows, 3)[-1])["botones"]]
-    check("títulos de botón <=20", all(len(t) <= 20 for t in titulos))
-    escribir(c, 3, boton="d_guardar")
-    escribir(c, 3, lista="d_cat_identificacion")
-    escribir(c, 3, boton="d_confirmar")
-    foto_doc = ultimo_doc()
-    with open(docstore.ruta_absoluta(foto_doc.stored_path), "rb") as fh:
-        guardada = fh.read()
-    check("la foto se guarda como documento", foto_doc.category == "identificacion"
-          and foto_doc.content_type == "image/jpeg" and foto_doc.source == "whatsapp")
-    check("y sin EXIF/GPS", not Image.open(io.BytesIO(guardada)).getexif())
-    d = SessionLocal(); n_tk = d.query(MaintenanceTicket).count(); d.close()
-    antes = n_docs()
-    escribir(c, 3, imagen=pdf_media(jpeg_con_gps(), "image/jpeg"))
-    rows = escribir(c, 3, boton="d_reportar")
-    st, datos = estado_de(3)
-    check("elegir «Reportar problema» arranca el reporte con la foto",
-          "Recibí la foto" in texto_de(rows) and st == "r_que" and len(datos.get("fotos") or []) == 1)
-    check("y no guarda documento", n_docs() == antes and espera_vacia())
-    rows = escribir(c, 3, documento=pdf_media(), nombre="garantia.pdf")
-    check("PDF durante un reporte -> «al terminar el reporte»",
-          "al terminar el reporte" in texto_de(rows) and estado_de(3)[0] == "r_que")
-    rows = escribir(c, 3, imagen=pdf_media(jpeg_con_gps(), "image/jpeg"))
-    check("una foto dentro del reporte sigue yendo al reporte",
-          estado_de(3)[0] in ("r_que", "r_donde") and len(estado_de(3)[1].get("fotos") or []) == 2)
-    escribir(c, 3, "cancelar")
-    d = SessionLocal(); check("ningún ticket creado por el camino", d.query(MaintenanceTicket).count() == n_tk); d.close()
-    rows = escribir(c, 3, "huele a gas en la cocina", imagen=pdf_media(jpeg_con_gps(), "image/jpeg"))
-    check("foto con pie de emergencia -> directo al reporte, sin preguntar",
-          "911" in texto_de(rows) and estado_de(3)[0] in ("emergencia", "r_que"))
-    escribir(c, 3, "cancelar")
-
-    print("\n== 10. WhatsApp: cancelar, ocupado, emergencia y caducidad ==")
-    antes = n_docs()
-    escribir(c, 3, documento=pdf_media(), nombre="a-cancelar.pdf")
-    escribir(c, 3, boton="d_guardar")
-    rows = escribir(c, 3, documento=pdf_media(), nombre="otro.pdf")
-    check("otro archivo a media conversación -> «termina primero»",
-          "Termina primero" in texto_de(rows) and estado_de(3)[0] == "d_categoria")
-    rows = escribir(c, 3, "cancelar")
-    check("cancelar: no guardé nada, menú y espera limpia",
-          "no guardé nada" in texto_de(rows) and estado_de(3)[0] == "menu"
-          and espera_vacia() and n_docs() == antes)
-    escribir(c, 3, documento=pdf_media(), nombre="a-cancelar.pdf")
-    rows = escribir(c, 3, boton="r_cancelar")
-    check("botón Cancelar también", "no guardé nada" in texto_de(rows) and espera_vacia())
-    escribir(c, 3, documento=pdf_media(), nombre="x.pdf")
-    escribir(c, 3, boton="d_guardar")
-    rows = escribir(c, 3, "huele a gas en la sala")
-    check("una emergencia a media pregunta arranca el reporte",
-          estado_de(3)[0] in ("emergencia", "r_que", "r_donde") and espera_vacia())
-    escribir(c, 3, "cancelar")
-    escribir(c, 3, documento=pdf_media(), nombre="caduca.pdf")
-    escribir(c, 3, boton="d_guardar")
-    d = SessionLocal()
-    cv = d.query(WhatsAppConversation).filter(WhatsAppConversation.phone_e164 == e164(3)).first()
-    cv.updated_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=31)
-    d.commit(); d.close()
-    rows = escribir(c, 3, lista="d_cat_recibo")
-    check("tras 30 minutos la conversación caduca y no guarda",
-          "se cerró por inactividad" in texto_de(rows) and n_docs() == antes
-          and estado_de(3)[0] == "menu" and espera_vacia())
-    # Arrendamiento terminado entre la lista y el «Guardar».
-    escribir(c, 4, documento=pdf_media(), nombre="tarde.pdf")
-    escribir(c, 4, boton="d_guardar")
-    escribir(c, 4, lista="d_cat_otro")
-    d = SessionLocal()
-    l2 = d.query(Lease).filter(Lease.tenant_id == TA2).first(); l2.status = LeaseStatusEnum.ended
-    d.commit(); d.close()
-    rows = escribir(c, 4, boton="d_confirmar")
-    check("si el arrendamiento terminó antes de confirmar, no se guarda",
-          "Ya no puedo guardar" in texto_de(rows) and n_docs() == antes and espera_vacia())
-    rows = escribir(c, 4, documento=pdf_media(), nombre="sin-casa.pdf")
-    check("sin arrendamiento activo -> no hay expediente", "arrendamiento activo" in texto_de(rows))
-    d = SessionLocal()
-    l2 = d.query(Lease).filter(Lease.tenant_id == TA2).first(); l2.status = LeaseStatusEnum.active
-    d.commit(); d.close()
-
-    print("\n== 11. WhatsApp: propietario y sus casas ==")
+    check("foto en el menú -> no se guarda; ofrece reportar",
+          "No guardé tu foto" in texto_de(a(rows, 3)) and n_docs() == antes and disco() == antes_disco)
     rows = escribir(c, 1, documento=pdf_media(), nombre="poliza-2027.pdf")
-    ids = [b["id"] for b in meta_de(a(rows, 1)[-1]).get("botones", [])]
-    check("propietario: solo Guardar / Cancelar", ids == ["d_guardar", "r_cancelar"])
-    rows = escribir(c, 1, boton="d_guardar")
-    lista = meta_de(a(rows, 1)[-1]).get("lista") or {}
-    filas = {f["id"]: f["titulo"] for f in lista.get("filas", [])}
-    check("lista con SUS casas con inquilino activo",
-          set(filas) == {f"d_casa_{PA1}", f"d_casa_{PA2}"}, f"({filas})")
-    check("sin la casa vacía ni la de otra cuenta",
-          f"d_casa_{PA3}" not in filas and f"d_casa_{PB}" not in filas)
-    check("títulos recortados a 24", all(len(t) <= 24 for t in filas.values()))
-    rows = escribir(c, 1, lista=f"d_casa_{PB}")
-    check("una casa ajena forjada -> vuelve a pedir, sin avanzar",
-          estado_de(1)[0] == "d_casa" and "Elige la casa" in texto_de(rows))
-    escribir(c, 1, lista=f"d_casa_{PA2}")
-    escribir(c, 1, lista="d_cat_poliza")
+    check("PDF del propietario -> tampoco; su página es la de propietario",
+          "no recibo documentos" in texto_de(a(rows, 1)) and n_docs() == antes
+          and "tu inquilino" in texto_de(a(rows, 1)))
+    os.environ["PUBLIC_BASE_URL"] = "https://plataforma.example.com"
+    rows = escribir(c, 3, documento=pdf_media(), nombre="x.pdf")
+    check("con URL pública: enlace a /inquilino/documentos",
+          "https://plataforma.example.com/inquilino/documentos" in texto_de(a(rows, 3)))
+    rows = escribir(c, 1, documento=pdf_media(), nombre="x.pdf")
+    check("con URL pública: enlace a /owner/documentos",
+          "https://plataforma.example.com/owner/documentos" in texto_de(a(rows, 1)))
+    os.environ["PUBLIC_BASE_URL"] = ""
+    check("el aviso de la web al otro sigue existiendo (plantilla aura_documento_nuevo)",
+          "aura_documento_nuevo" in cliente.PLANTILLAS)
+
+    print("\n== 9. Tomar foto desde la página de documentos (D-037) ==")
+    def formularios(html):
+        return re.findall(r'<form method="post" action="(/(?:owner|inquilino)/documentos)"[^>]*>(.*?)</form>',
+                          html, re.S)
+    for quien, cl, base in (("inquilino", cta, "/inquilino/documentos"),
+                            ("propietario", coa, "/owner/documentos")):
+        html = cl.get(base).text
+        forms = formularios(html)
+        camara = [f for _a, f in forms if 'capture="environment"' in f]
+        archivo = [f for _a, f in forms if 'accept="application/pdf,image/jpeg,image/png"' in f]
+        check(f"{quien}: hay opción de cámara (accept=image/*, capture=environment)",
+              len(camara) == 1 and 'accept="image/*"' in camara[0])
+        check(f"{quien}: y la de elegir archivo, en otro formulario", len(archivo) == 1)
+        check(f"{quien}: cada formulario manda UN solo archivo",
+              all(f.count('type="file"') == 1 and "multiple" not in f for f in camara + archivo))
+        check(f"{quien}: con CSRF en los dos", all("csrf_token" in f for f in camara + archivo))
+        check(f"{quien}: sin código en línea", sin_codigo_en_linea(html))
+        check(f"{quien}: ya no invita a mandar documentos por WhatsApp",
+              "mandarlo por WhatsApp" not in html)
+    def foto_de_camara():
+        # Como la de un teléfono: JPEG con EXIF (marca, orientación y GPS).
+        img = Image.new("RGB", (1200, 900), (30, 160, 90))
+        exif = Image.Exif(); exif[0x010F] = "TelefonoX"; exif[0x0112] = 6
+        exif[0x8825] = {1: "N", 2: (21.0, 9.0, 0.0), 3: "W", 4: (86.0, 51.0, 0.0)}
+        b = io.BytesIO(); img.save(b, format="JPEG", exif=exif); return b.getvalue()
     antes = n_docs()
-    rows = escribir(c, 1, boton="d_confirmar")
+    r = subir_inq(cta, foto_de_camara(), "image.jpg", "image/jpeg", categoria="recibo")
     nuevo = ultimo_doc()
-    check("se guarda en la casa elegida", n_docs() == antes + 1 and nuevo.property_id == PA2
-          and nuevo.uploaded_by_user_id == OA and nuevo.source == "whatsapp")
-    check("y avisa al inquilino de esa casa",
-          any(meta_de(x).get("plantilla") == "aura_documento_nuevo" for x in a(rows, 4))
-          and not a(rows, 3))
-    rows = escribir(c, 2, imagen=pdf_media(jpeg_con_gps(), "image/jpeg"))
-    ids = [b["id"] for b in meta_de(a(rows, 2)[-1]).get("botones", [])]
-    check("propietario con foto: sin «Reportar problema»", "d_reportar" not in ids)
-    rows = escribir(c, 2, boton="d_guardar")
-    check("una sola casa con inquilino: se elige sola",
-          "Lo guardo en Casa Brisas" in texto_de(rows) and estado_de(2)[0] == "d_categoria")
-    rows = escribir(c, 2, "cancelar")
-    check("cancelar del propietario", "no guardé nada" in texto_de(rows) and estado_de(2)[0] == "menu")
-    escribir(c, 5, documento=pdf_media(), nombre="muchas.pdf")
-    rows = escribir(c, 5, boton="d_guardar")
-    check("más de 10 casas con inquilino -> desde la web",
-          "más de 10" in texto_de(rows) and estado_de(5)[0] == "menu" and espera_vacia())
-    rows = escribir(c, 1, boton="d_confirmar")
-    check("un botón viejo fuera de la conversación -> ya no vigente",
-          "ya no está vigente" in texto_de(rows))
+    check("foto de cámara (JPEG) del inquilino -> se guarda",
+          r.status_code == 200 and n_docs() == antes + 1 and nuevo.content_type == "image/jpeg"
+          and nuevo.source == "web" and nuevo.category == "recibo")
+    with open(docstore.ruta_absoluta(nuevo.stored_path), "rb") as fh:
+        check("y sin EXIF/GPS en disco", not Image.open(io.BytesIO(fh.read())).getexif())
+    r = subir_owner(coa, PA1, foto_de_camara(), "IMG_0001.JPG", "image/jpeg")
+    check("foto de cámara del propietario -> se guarda", n_docs() == antes + 2
+          and ultimo_doc().uploaded_by_user_id == OA)
+    b = io.BytesIO(); Image.new("RGB", (60, 40)).save(b, format="WEBP")
+    r = subir_inq(cta, b.getvalue(), "foto.webp", "image/webp")
+    check("una imagen que no es JPG/PNG (p. ej. WEBP) -> rechazada con mensaje",
+          "Solo se aceptan PDF, JPG y PNG" in r.text and n_docs() == antes + 2)
+    # Las dos opciones a la vez (una petición con dos archivos): no se guarda ninguno.
+    antes_disco = disco()
+    t = tok(cta, "/inquilino/documentos")
+    r = cta.post("/inquilino/documentos", data={"category": "otro", "csrf_token": t},
+                 files=[("archivo", ("a.pdf", PDF, "application/pdf")),
+                        ("archivo", ("image.jpg", foto_de_camara(), "image/jpeg"))])
+    check("dos archivos a la vez (inquilino) -> «uno a la vez», sin fila ni disco",
+          r.status_code == 200 and "Sube un archivo a la vez" in r.text
+          and n_docs() == antes + 2 and disco() == antes_disco)
+    t = tok(coa, "/owner/documentos")
+    r = coa.post("/owner/documentos", data={"property_id": str(PA1), "category": "otro",
+                                            "csrf_token": t},
+                 files=[("archivo", ("a.pdf", PDF, "application/pdf")),
+                        ("archivo", ("image.jpg", foto_de_camara(), "image/jpeg"))])
+    check("dos archivos a la vez (propietario) -> igual", "Sube un archivo a la vez" in r.text
+          and n_docs() == antes + 2)
+    t = tok(cta, "/inquilino/documentos")
+    r = cta.post("/inquilino/documentos", data={"category": "otro", "csrf_token": t})
+    check("ningún archivo -> pide uno", "Elige un archivo o toma una foto" in r.text
+          and n_docs() == antes + 2)
+    r = subir_owner(cob, PA1, foto_de_camara(), "image.jpg", "image/jpeg")
+    check("aislamiento: foto de cámara a casa ajena -> 404", r.status_code == 404
+          and n_docs() == antes + 2)
+
+    print("\n== 10. Conservación: 5 años desde que termina el contrato (D-037) ==")
+    from datetime import date
+    from app import conservacion
+    d = SessionLocal()
+    tr = User(name="Rita Retenida", email="tr@example.com", password_hash=hash_password("Pass123456!"),
+              role=RoleEnum.tenant, account_id=d.query(Account).filter(Account.name == "Cuenta A").first().id)
+    d.add(tr); d.commit()
+    pr = Property(owner_id=OA, account_id=tr.account_id, title="Casa Conserva")
+    pv = Property(owner_id=OA, account_id=tr.account_id, title="Casa Sin Contrato")
+    d.add_all([pr, pv]); d.commit()
+    lr = Lease(property_id=pr.id, tenant_id=tr.id, status=LeaseStatusEnum.active)
+    d.add(lr); d.commit()
+    TR, PR, PV, LR = tr.id, pr.id, pv.id, lr.id
+    oa_u, tr_u = d.get(User, OA), d.get(User, TR)
+    doc_inq = servicio.guardar(d, user=tr_u, prop=d.get(Property, PR), categoria="contrato",
+                               datos=PDF, nombre="contrato-rita.pdf")
+    doc_own = servicio.guardar(d, user=oa_u, prop=d.get(Property, PR), categoria="reglamento",
+                               datos=PDF, nombre="reglamento-conserva.pdf")
+    doc_sin = servicio.guardar(d, user=oa_u, prop=d.get(Property, PV), categoria="poliza",
+                               datos=PDF, nombre="poliza-sin-contrato.pdf")
+    doc_ret = servicio.guardar(d, user=tr_u, prop=d.get(Property, PR), categoria="otro",
+                               datos=PDF, nombre="ya-retirado.pdf")
+    servicio.retirar(d, doc=doc_ret, user=tr_u, motivo="lo subí mal")
+    # Fila de inquilino sin contrato en la fila: se usa su último contrato en esa casa.
+    huerfano = SharedDocument(property_id=PR, account_id=tr_u.account_id, category="otro",
+                              uploaded_by_user_id=TR, source="web",
+                              created_at=datetime.now(timezone.utc).replace(tzinfo=None),
+                              **docstore.guardar_bytes_expediente(PDF, PR, "sin-lease.pdf"))
+    d.add(huerfano); d.commit()
+    IDS = {"inq": doc_inq.id, "own": doc_own.id, "sin": doc_sin.id, "ret": doc_ret.id,
+           "huer": huerfano.id}
+    check("los documentos de prueba quedaron ligados como se espera",
+          doc_inq.lease_id == LR and doc_own.lease_id == LR and doc_sin.lease_id is None)
+    FISCAL_ID = d.query(Document).filter(Document.file_name == "factura-plomero.pdf").first().id
+    d.close()
+    def doc(k):
+        d = SessionLocal(); x = d.get(SharedDocument, IDS[k]); d.expunge_all(); d.close(); return x
+    def en_disco(k):
+        x = doc(k); return bool(x.stored_path) and os.path.exists(docstore.ruta_absoluta(x.stored_path))
+    def purgar(hoy):
+        d = SessionLocal(); r = conservacion.purgar_vencidos(d, hoy=hoy); d.close(); return r
+    def lease_rita(**cambios):
+        d = SessionLocal(); l = d.get(Lease, LR)
+        for k, v in cambios.items(): setattr(l, k, v)
+        d.commit(); d.close()
+    LEJOS = date(2099, 1, 1)
+    r = purgar(LEJOS)
+    check("contrato VIGENTE: nada se purga, ni en 2099",
+          r.documentos == 0 and all(en_disco(k) for k in ("inq", "own", "sin", "huer")))
+    lease_rita(status=LeaseStatusEnum.ended, end_date=None)
+    r = purgar(LEJOS)
+    check("contrato terminado SIN fecha de fin: nada", r.documentos == 0 and en_disco("inq"))
+    lease_rita(status=LeaseStatusEnum.active, end_date=date(2021, 3, 1))
+    r = purgar(LEJOS)
+    check("fecha de fin pasada pero contrato aún activo: nada", r.documentos == 0 and en_disco("inq"))
+    lease_rita(status=LeaseStatusEnum.ended)
+    r = purgar(date(2026, 2, 28))
+    check("un día antes de los 5 años: nada", r.documentos == 0 and en_disco("inq"))
+    ruta_inq = docstore.ruta_absoluta(doc("inq").stored_path)
+    r = purgar(date(2026, 3, 1))
+    x = doc("inq")
+    check("a los 5 años: el del inquilino pierde los bytes", not os.path.exists(ruta_inq))
+    check("la fila se conserva, retirada por «conservación vencida (D-037)» con fecha",
+          x is not None and x.withdrawn_at is not None and x.withdrawn_by_user_id is None
+          and x.withdrawn_reason == "conservación vencida (D-037)")
+    check("el del propietario ligado al contrato, también", doc("own").withdrawn_reason
+          == "conservación vencida (D-037)" and not en_disco("own"))
+    check("el del inquilino sin contrato en la fila usa su último contrato en esa casa",
+          doc("huer").withdrawn_reason == "conservación vencida (D-037)" and not en_disco("huer"))
+    check("el del propietario SIN contrato de referencia NO se purga",
+          doc("sin").withdrawn_at is None and en_disco("sin"))
+    check("uno ya retirado por su autor conserva su motivo", doc("ret").withdrawn_reason == "lo subí mal")
+    check("se contaron exactamente tres", r.documentos == 3, f"({r.documentos}, {r.errores})")
+    d = SessionLocal(); fx = d.get(Document, FISCAL_ID); d.close()
+    check("los comprobantes fiscales no se tocan (D-026 abierta)",
+          fx is not None and fx.deleted_at is None)
+    check("purgado: ya no se descarga (404) ni para el propietario",
+          coa.get(f"/owner/documentos/{IDS['inq']}/descargar").status_code == 404)
+    check("aislamiento: otra cuenta sigue con el mismo 404 que lo inexistente",
+          mismo_404(cob, "/owner/documentos", IDS["inq"]) and mismo_404(cob, "/owner/documentos", IDS["sin"]))
+    html = coa.get(f"/owner/documentos?retirados=1&propiedad={PR}").text
+    check("el propietario ve la constancia: motivo y «la plataforma»",
+          "contrato-rita.pdf" in html and "conservación vencida (D-037)" in html and "la plataforma" in html)
+    d = SessionLocal()
+    aud = d.query(AuditLog).filter(AuditLog.action == "conservacion.purga",
+                                   AuditLog.object_type == "shared_document").count()
+    d.close()
+    check("cada purga queda en la bitácora", aud == 3)
+    r = purgar(LEJOS)
+    check("idempotente: la segunda corrida no toca nada", r.documentos == 0 and not r.errores
+          and en_disco("sin"))
+    # Al arrancar, con la fecha real (un contrato que terminó en 2015).
+    d = SessionLocal()
+    doc_v = servicio.guardar(d, user=d.get(User, OA), prop=d.get(Property, PR), categoria="otro",
+                             datos=PDF, nombre="viejo.pdf")
+    doc_v.lease_id = LR; d.commit(); IDS["v"] = doc_v.id; d.close()
+    lease_rita(end_date=date(2015, 1, 31))
+    with TestClient(app):
+        pass
+    check("al arrancar la app se aplica la conservación", doc("v").withdrawn_reason
+          == "conservación vencida (D-037)" and not en_disco("v"))
+
+    print("\n== 11. Spec y configuración ==")
+    raiz = pathlib.Path(__file__).resolve().parent.parent
+    ejemplo = (raiz / ".env.example").read_text(encoding="utf-8")
+    check(".env.example documenta PUBLIC_BASE_URL", "PUBLIC_BASE_URL=" in ejemplo)
+    modulo = (raiz.parent / "docs" / "documentos" / "MODULO_DOCUMENTOS.md").read_text(encoding="utf-8")
+    check("la spec de documentos dice que por WhatsApp no se hace (D-037)",
+          "no se hace, D-037" in modulo)
 
     print("\n== 12. Interruptor del módulo de inquilinos ==")
     os.environ["TENANT_MODULE_ENABLED"] = "false"
@@ -660,38 +711,204 @@ with TestClient(app) as c:
           ultimo_doc().file_name == "con-modulo-apagado.pdf" and not salida)
     os.environ["TENANT_MODULE_ENABLED"] = "true"
 
-    print("\n== 13. Mensajes de lista: límites de Meta ==")
-    def lanza(fn):
-        try: fn(); return False
-        except ValueError: return True
+    print("\n== 13. Correcciones de QA a la conservación (D-037) ==")
+    from datetime import date as _date
+    from app import conservacion as _cons
+    LEJOS = _date(2099, 1, 1)
+    def purgar13(hoy):
+        d = SessionLocal(); r = _cons.purgar_vencidos(d, hoy=hoy); d.close(); return r
+    def doc13(i):
+        d = SessionLocal(); x = d.get(SharedDocument, i); d.expunge_all(); d.close(); return x
+    def en_disco13(i):
+        x = doc13(i); return bool(x.stored_path) and os.path.exists(docstore.ruta_absoluta(x.stored_path))
+    check("I1: cliente.enviar_lista y los límites de lista ya no existen",
+          not hasattr(cliente, "enviar_lista") and not hasattr(cliente, "MAX_TITULO_FILA")
+          and not hasattr(cliente, "MAX_FILAS_LISTA") and not hasattr(cliente, "MAX_BOTON_LISTA"))
+
+    # A1: «Terminar» por la pantalla registra la fecha real de término.
     d = SessionLocal()
-    check("11 filas -> error", lanza(lambda: cliente.enviar_lista(d, e164(9), "x", "Elegir",
-                                                                  [(str(i), "t") for i in range(11)])))
-    check("título de 25 -> error", lanza(lambda: cliente.enviar_lista(d, e164(9), "x", "Elegir",
-                                                                      [("a", "x" * 25)])))
-    check("botón de 21 -> error", lanza(lambda: cliente.enviar_lista(d, e164(9), "x", "b" * 21,
-                                                                     [("a", "ok")])))
+    tt = User(name="Tere Termina", email="tt@example.com", password_hash=hash_password("Pass123456!"),
+              role=RoleEnum.tenant, account_id=d.get(User, OA).account_id)
+    d.add(tt); d.commit()
+    pt = Property(owner_id=OA, account_id=tt.account_id, title="Casa Termina")
+    d.add(pt); d.commit()
+    lt = Lease(property_id=pt.id, tenant_id=tt.id, status=LeaseStatusEnum.active)
+    d.add(lt); d.commit()
+    TT, PT, LT = tt.id, pt.id, lt.id
+    doc_t = servicio.guardar(d, user=d.get(User, TT), prop=d.get(Property, PT), categoria="contrato",
+                             datos=PDF, nombre="ine-tere.pdf")
+    DOC_T = doc_t.id
+    check("A1: un contrato vigente no tiene fecha de término", d.get(Lease, LT).terminated_at is None)
     d.close()
+    antes = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=5)
+    r = cob.post(f"/owner/inquilinos/{LT}/terminar",
+                 data={"csrf_token": tok(cob, "/owner/inquilinos")}, follow_redirects=False)
+    d = SessionLocal(); l = d.get(Lease, LT)
+    check("A1: otra cuenta no puede terminarlo (404) y no registra nada",
+          r.status_code == 404 and l.status == LeaseStatusEnum.active and l.terminated_at is None)
+    d.close()
+    r = coa.post(f"/owner/inquilinos/{LT}/terminar",
+                 data={"csrf_token": tok(coa, "/owner/inquilinos")}, follow_redirects=False)
+    d = SessionLocal(); l = d.get(Lease, LT); TERM = l.terminated_at
+    check("A1: «Terminar» por la pantalla deja status=ended y la fecha real de término",
+          r.status_code == 302 and l.status == LeaseStatusEnum.ended and TERM is not None
+          and antes <= TERM <= datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(seconds=5),
+          f"({r.status_code}, {l.status}, {TERM})")
+    check("A1: la fecha pactada no se toca", l.end_date is None)
+    aud = (d.query(AuditLog).filter(AuditLog.action == "lease.ended", AuditLog.object_id == LT)
+           .order_by(AuditLog.id.desc()).first())
+    check("A1: la bitácora guarda la fecha de término", aud is not None
+          and "terminated_at=" in (aud.meta or ""))
+    d.close()
+    coa.post(f"/owner/inquilinos/{LT}/terminar",
+             data={"csrf_token": tok(coa, "/owner/inquilinos")}, follow_redirects=False)
+    d = SessionLocal()
+    check("A1: terminar otra vez no mueve la fecha", d.get(Lease, LT).terminated_at == TERM)
+    d.close()
+    # Decisión del CEO (ajuste 2026-12-08): la más tardía entre pactada y real.
+    hoy_term = _cons._hoy(TERM)
+    aniv = _cons.sumar_anios(hoy_term, 5)
+    r = purgar13(aniv - timedelta(days=1))
+    check("A1: terminado por pantalla (sin fecha pactada): no se purga un día antes de 5 años "
+          "del término real", doc13(DOC_T).withdrawn_at is None and en_disco13(DOC_T))
+    d = SessionLocal()
+    check("A1: y vence justo a los 5 años del término real (fecha de Cancún)",
+          _cons.vencimiento_documento(d, d.get(SharedDocument, DOC_T)) == aniv)
+    d.close()
+    def fin(estado, pactada=None, real=None):
+        return _cons.fin_de_contrato(Lease(status=estado, end_date=pactada, terminated_at=real))
+    E, A = LeaseStatusEnum.ended, LeaseStatusEnum.active
+    check("CEO: pactada ANTES que la real (se quedó de mes a mes) -> cuenta la real",
+          fin(E, _date(2020, 1, 1), datetime(2026, 6, 15, 12, 0)) == _date(2026, 6, 15))
+    check("CEO: real ANTES que la pactada (salió antes) -> cuenta la pactada",
+          fin(E, _date(2027, 1, 1), datetime(2026, 6, 15, 12, 0)) == _date(2027, 1, 1))
+    check("CEO: solo la real -> esa", fin(E, None, datetime(2026, 6, 15, 12, 0)) == _date(2026, 6, 15))
+    check("CEO: solo la pactada (terminado antes de existir la columna) -> esa",
+          fin(E, _date(2021, 3, 1), None) == _date(2021, 3, 1))
+    check("CEO: contrato VIGENTE con pactada vencida -> no dispara",
+          fin(A, _date(2020, 1, 1), None) is None)
+    check("CEO: terminado sin ninguna fecha -> no dispara", fin(E) is None)
+    check("CEO: el término real cuenta en fecha de Cancún (02:00 UTC del 16 = día 15)",
+          fin(E, None, datetime(2026, 6, 16, 2, 0)) == _date(2026, 6, 15))
+
+    # M2 (documentos): borrar_bytes informa y la fila solo se marca si el archivo ya no está.
+    meta_a = docstore.guardar_bytes_expediente(PDF, PT, "suelto.pdf")
+    ruta_a = docstore.ruta_absoluta(meta_a["stored_path"])
+    check("M2: borrar_bytes -> True si lo borró", docstore.borrar_bytes(meta_a["stored_path"])
+          and not os.path.exists(ruta_a))
+    check("M2: borrar_bytes -> True si ya no estaba", docstore.borrar_bytes(meta_a["stored_path"]))
+    check("M2: borrar_bytes -> False si la ruta se sale del almacén",
+          docstore.borrar_bytes("../../fuera.pdf") is False)
+    meta_b = docstore.guardar_bytes_expediente(PDF, PT, "bloqueado.pdf")
+    _remove_real = os.remove
+    def _bloqueado(ruta, *a, **k):
+        raise PermissionError("archivo bloqueado")
+    os.remove = _bloqueado
+    try:
+        bloqueado = docstore.borrar_bytes(meta_b["stored_path"])
+    finally:
+        os.remove = _remove_real
+    check("M2: borrar_bytes -> False si el archivo sigue (bloqueado)", bloqueado is False
+          and os.path.exists(docstore.ruta_absoluta(meta_b["stored_path"])))
+    docstore.borrar_bytes(meta_b["stored_path"])
+    os.remove = _bloqueado
+    try:
+        r = purgar13(LEJOS)
+    finally:
+        os.remove = _remove_real
+    x = doc13(DOC_T)
+    check("M2: si no se puede borrar, la fila NO queda como purgada y el PDF sigue",
+          x.withdrawn_at is None and x.withdrawn_reason is None and en_disco13(DOC_T))
+    check("M2: y se anota el error", any(f"shared_document {DOC_T}" in e for e in r.errores),
+          f"({r.errores})")
+    d = SessionLocal()
+    n_aud = d.query(AuditLog).filter(AuditLog.action == "conservacion.purga",
+                                     AuditLog.object_type == "shared_document",
+                                     AuditLog.object_id == DOC_T).count()
+    d.close()
+    check("M2: sin constancia de un borrado que no pasó", n_aud == 0)
+    r = purgar13(LEJOS)
+    check("M2: la siguiente corrida lo reintenta y ahora sí",
+          doc13(DOC_T).withdrawn_reason == "conservación vencida (D-037)" and not en_disco13(DOC_T)
+          and not r.errores, f"({r.errores})")
+
+    # B2 (documentos): contrato de referencia de otra casa o de otra cuenta -> nada.
+    d = SessionLocal()
+    lb_fin = Lease(property_id=PB, tenant_id=TB, status=LeaseStatusEnum.ended, end_date=_date(2010, 1, 1))
+    la_otra = Lease(property_id=PA3, tenant_id=TT, status=LeaseStatusEnum.ended,
+                    end_date=_date(2010, 1, 1))
+    d.add_all([lb_fin, la_otra]); d.commit()
+    cruz_cta = servicio.guardar(d, user=d.get(User, OA), prop=d.get(Property, PA3), categoria="otro",
+                                datos=PDF, nombre="cruzado-cuenta.pdf")
+    cruz_cta.lease_id = lb_fin.id
+    cruz_casa = servicio.guardar(d, user=d.get(User, OA), prop=d.get(Property, PA2), categoria="otro",
+                                 datos=PDF, nombre="cruzado-casa.pdf")
+    cruz_casa.lease_id = la_otra.id
+    # Documento cuya cuenta no cuadra con la de su casa (dato corrupto).
+    cruz_fila = servicio.guardar(d, user=d.get(User, OA), prop=d.get(Property, PA3), categoria="otro",
+                                 datos=PDF, nombre="cuenta-ajena.pdf")
+    cruz_fila.lease_id = la_otra.id
+    cruz_fila.account_id = d.get(User, OB).account_id
+    d.commit()
+    B2 = {"cta": cruz_cta.id, "casa": cruz_casa.id, "fila": cruz_fila.id}
+    check("B2: vencimiento None si el contrato es de otra cuenta, de otra casa o la fila no cuadra",
+          all(_cons.vencimiento_documento(d, d.get(SharedDocument, i)) is None for i in B2.values()))
+    d.close()
+    r = purgar13(LEJOS)
+    check("B2: contrato de referencia de OTRA cuenta -> no se purga",
+          doc13(B2["cta"]).withdrawn_at is None and en_disco13(B2["cta"]))
+    check("B2: contrato de referencia de OTRA casa de la misma cuenta -> no se purga",
+          doc13(B2["casa"]).withdrawn_at is None and en_disco13(B2["casa"]))
+    check("B2: documento cuya cuenta no es la de su casa -> no se purga",
+          doc13(B2["fila"]).withdrawn_at is None and en_disco13(B2["fila"]))
+
+    # Renovaciones (CEO, ajuste 2026-12-08): reinician el plazo.
+    d = SessionLocal()
+    tn = User(name="Nora Renueva", email="tn@example.com", password_hash=hash_password("Pass123456!"),
+              role=RoleEnum.tenant, account_id=d.get(User, OA).account_id)
+    d.add(tn); d.commit()
+    pn = Property(owner_id=OA, account_id=tn.account_id, title="Casa Renueva")
+    po = Property(owner_id=OA, account_id=tn.account_id, title="Casa Otra de Nora")
+    d.add_all([pn, po]); d.commit()
+    l1 = Lease(property_id=pn.id, tenant_id=tn.id, status=LeaseStatusEnum.active)
+    d.add(l1); d.commit()
+    doc_n = servicio.guardar(d, user=d.get(User, tn.id), prop=d.get(Property, pn.id),
+                             categoria="contrato", datos=PDF, nombre="ine-nora.pdf")
+    DOC_N, PN, PO, TN, L1 = doc_n.id, pn.id, po.id, tn.id, l1.id
+    l1 = d.get(Lease, L1); l1.status = LeaseStatusEnum.ended; l1.end_date = _date(2015, 1, 31)
+    d.add(Lease(property_id=PO, tenant_id=TN, status=LeaseStatusEnum.active)); d.commit()
+    check("renovación: un contrato vigente del mismo inquilino en OTRA casa no cuenta",
+          _cons.vencimiento_documento(d, d.get(SharedDocument, DOC_N)) == _date(2020, 1, 31))
+    l2 = Lease(property_id=PN, tenant_id=TN, status=LeaseStatusEnum.active)
+    d.add(l2); d.commit(); L2 = l2.id
+    check("renovación VIGENTE en la misma casa: no vence", doc_n.lease_id == L1
+          and _cons.vencimiento_documento(d, d.get(SharedDocument, DOC_N)) is None)
+    d.close()
+    purgar13(LEJOS)
+    check("renovación VIGENTE en la misma casa: no se purga aunque el contrato del documento "
+          "venció hace años", doc13(DOC_N).withdrawn_at is None and en_disco13(DOC_N))
+    d = SessionLocal(); l2 = d.get(Lease, L2)
+    l2.status = LeaseStatusEnum.ended; l2.end_date = _date(2020, 6, 30); d.commit()
+    check("renovación terminada: el plazo cuenta desde el fin del contrato más reciente",
+          _cons.vencimiento_documento(d, d.get(SharedDocument, DOC_N)) == _date(2025, 6, 30))
+    d.close()
+    purgar13(_date(2025, 6, 29))
+    check("renovación terminada: un día antes del nuevo plazo, no se purga",
+          doc13(DOC_N).withdrawn_at is None and en_disco13(DOC_N))
+    purgar13(_date(2025, 6, 30))
+    check("renovación terminada: al cumplirse el nuevo plazo, sí",
+          doc13(DOC_N).withdrawn_reason == "conservación vencida (D-037)" and not en_disco13(DOC_N))
 
     print("\n== 14. Simulador ==")
     cad = cliente_de("adm@example.com")
     t = tok(cad, f"/admin/whatsapp/simulador?tel={e164(3)}")
+    antes = n_docs()
     r = cad.post("/admin/whatsapp/simulador", data={"tel": e164(3), "tipo": "documento",
                  "texto": "", "csrf_token": t}, files={"archivo": ("sim.pdf", PDF, "application/pdf")})
-    check("simulador: enviar un PDF", r.status_code == 200 and 'value="d_guardar"' in r.text)
-    t = tok(cad, f"/admin/whatsapp/simulador?tel={e164(3)}")
-    r = cad.post("/admin/whatsapp/simulador", data={"tel": e164(3), "tipo": "boton",
-                 "boton_id": "d_guardar", "boton_titulo": "Guardar documento", "csrf_token": t})
-    check("simulador: la lista se muestra con filas pulsables",
-          'name="tipo" value="lista"' in r.text and 'value="d_cat_contrato"' in r.text)
-    t = tok(cad, f"/admin/whatsapp/simulador?tel={e164(3)}")
-    r = cad.post("/admin/whatsapp/simulador", data={"tel": e164(3), "tipo": "lista",
-                 "boton_id": "d_cat_contrato", "boton_titulo": "Contrato", "csrf_token": t})
-    check("simulador: tocar una fila avanza", "¿Lo guardo?" in r.text)
+    check("simulador: un PDF recibe la respuesta de D-037 y no se guarda",
+          r.status_code == 200 and "no recibo documentos" in r.text
+          and 'value="d_guardar"' not in r.text and n_docs() == antes)
     check("simulador sin código en línea", sin_codigo_en_linea(r.text))
-    t = tok(cad, f"/admin/whatsapp/simulador?tel={e164(3)}")
-    cad.post("/admin/whatsapp/simulador", data={"tel": e164(3), "tipo": "texto",
-             "texto": "cancelar", "csrf_token": t})
 
     print("\n== 15. QA M1: metadatos fuera (expediente y fotos de ticket) ==")
     from fastapi import HTTPException as _HTTPExc
@@ -807,57 +1024,56 @@ with TestClient(app) as c:
           f"({activos(PA2)} activos, tope {servicio.MAX_POR_CASA}, {resultados})")
     servicio.MAX_POR_CASA = tope_real
 
-    print("\n== 19. QA B2: un botón viejo a media conversación limpia lo apartado ==")
+    print("\n== 19. QA B2: un botón del menú a media conversación limpia lo apartado ==")
     for boton in ("t_tickets", "t_mensaje"):
-        escribir(c, 3, documento=pdf_media(), nombre="abandonado.pdf")
-        escribir(c, 3, boton="d_guardar")
-        check(f"antes de «{boton}» hay un archivo apartado", not espera_vacia())
+        escribir(c, 3, boton="t_reportar")
+        escribir(c, 3, imagen=pdf_media(jpeg_con_gps(), "image/jpeg"))
+        check(f"antes de «{boton}» hay una foto de reporte apartada", not espera_vacia())
         escribir(c, 3, boton=boton)
-        check(f"«{boton}» a media conversación borra el archivo apartado", espera_vacia())
+        check(f"«{boton}» a media conversación borra la foto apartada", espera_vacia())
         escribir(c, 3, "cancelar")
-    escribir(c, 3, documento=pdf_media(), nombre="abandonado.pdf")
-    escribir(c, 3, boton="t_reportar")
-    check("«Reportar problema» también", espera_vacia())
-    escribir(c, 3, "cancelar")
 
     print("\n== 20. QA B3: purga al arrancar y en cada webhook ==")
     carpeta_espera = os.path.join(os.environ["UPLOAD_DIR"], "whatsapp-pendientes")
+    os.makedirs(carpeta_espera, exist_ok=True)
     def envejecer(ruta, minutos):
         t_ = (datetime.now() - timedelta(minutes=minutos)).timestamp(); os.utime(ruta, (t_, t_))
     def plantar(nombre, minutos):
         ruta = os.path.join(carpeta_espera, nombre)
         with open(ruta, "wb") as fh: fh.write(b"x")
         envejecer(ruta, minutos); return ruta
-    escribir(c, 3, documento=pdf_media(), nombre="se-abandona.pdf")
-    apartado = os.path.join(carpeta_espera, estado_de(3)[1]["archivo"])
+    escribir(c, 3, boton="t_reportar")
+    escribir(c, 3, imagen=pdf_media(jpeg_con_gps(), "image/jpeg"))
+    apartado = os.path.join(carpeta_espera, estado_de(3)[1]["fotos"][0])
     d = SessionLocal()
     cv = d.query(WhatsAppConversation).filter(WhatsAppConversation.phone_e164 == e164(3)).first()
     cv.updated_at = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(minutes=31)
     d.commit(); d.close()
     envejecer(apartado, 31)
-    huerfano_viejo = plantar("huerfano-viejo.doc-pdf", 31)
-    huerfano_nuevo = plantar("huerfano-nuevo.doc-pdf", 1)
-    escribir(c, 1, documento=pdf_media(), nombre="vivo.pdf")   # conversación viva del dueño
-    vivo = os.path.join(carpeta_espera, estado_de(1)[1]["archivo"])
+    huerfano_viejo = plantar("huerfano-viejo.jpg", 31)
+    huerfano_nuevo = plantar("huerfano-nuevo.jpg", 1)
+    escribir(c, 4, boton="t_reportar")                       # conversación viva de otro inquilino
+    escribir(c, 4, imagen=pdf_media(jpeg_con_gps(), "image/jpeg"))
+    vivo = os.path.join(carpeta_espera, estado_de(4)[1]["fotos"][0])
     envejecer(vivo, 20)
     d = SessionLocal(); borrados = bot.purgar_abandonadas(d, forzar=True); d.close()
     check("purga: borra lo de una conversación caducada", not os.path.exists(apartado))
     check("purga: la conversación queda en el menú, sin datos",
-          estado_de(3)[0] == "menu" and "archivo" not in estado_de(3)[1])
+          estado_de(3)[0] == "menu" and "fotos" not in estado_de(3)[1])
     check("purga: borra huérfanos de más de 30 minutos", not os.path.exists(huerfano_viejo))
     check("purga: respeta un huérfano reciente (puede estar a medio apartarse)",
           os.path.exists(huerfano_nuevo))
-    check("purga: respeta el archivo de una conversación viva", os.path.exists(vivo))
+    check("purga: respeta la foto de una conversación viva", os.path.exists(vivo))
     rows = escribir(c, 3, "hola")
     check("quien vuelve tras la purga sabe que se cerró por inactividad",
           "se cerró por inactividad" in texto_de(rows))
-    escribir(c, 1, "cancelar")
+    escribir(c, 4, "cancelar")
     os.remove(huerfano_nuevo)
-    huerfano = plantar("huerfano-webhook.doc-pdf", 45)
+    huerfano = plantar("huerfano-webhook.jpg", 45)
     bot._ULTIMA_PURGA["t"] = 0.0
     escribir(c, 3, "hola")
     check("cada webhook purga (como mucho una vez por minuto)", not os.path.exists(huerfano))
-    huerfano = plantar("huerfano-webhook-2.doc-pdf", 45)
+    huerfano = plantar("huerfano-webhook-2.jpg", 45)
     escribir(c, 3, "hola")
     check("y no recorre la carpeta en cada mensaje del mismo minuto", os.path.exists(huerfano))
     with TestClient(app):

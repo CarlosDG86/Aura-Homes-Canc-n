@@ -103,8 +103,42 @@ async def webhook_recibir(request: Request, background: BackgroundTasks):
     if not isinstance(payload, dict):
         return PlainTextResponse("JSON inválido.", status_code=400)
 
+    if cliente.modo_prueba_activo():
+        payload = filtrar_modo_prueba(payload)
     background.add_task(_procesar_en_segundo_plano, payload)
     return PlainTextResponse("ok")
+
+
+def filtrar_modo_prueba(payload: dict) -> dict:
+    """Modo de prueba con teléfonos reales: solo pasa lo de números de la lista.
+
+    Un mensaje (o acuse) de cualquier otro número se descarta aquí, antes de
+    procesarlo: no deja fila, ni conversación, ni respuesta. Solo se cuenta
+    en el log, sin el número.
+    """
+    descartados = 0
+    for entry in payload.get("entry") or []:
+        if not isinstance(entry, dict):
+            continue
+        for change in entry.get("changes") or []:
+            value = change.get("value") if isinstance(change, dict) else None
+            if not isinstance(value, dict):
+                continue
+            for clave, campo in (("messages", "from"), ("statuses", "recipient_id")):
+                lista = value.get(clave)
+                if not isinstance(lista, list):
+                    continue
+                quedan = [x for x in lista if isinstance(x, dict)
+                          and cliente.es_numero_prueba(str(x.get(campo) or ""))]
+                descartados += len(lista) - len(quedan)
+                value[clave] = quedan
+            if isinstance(value.get("contacts"), list):
+                value["contacts"] = [c for c in value["contacts"] if isinstance(c, dict)
+                                     and cliente.es_numero_prueba(str(c.get("wa_id") or ""))]
+    if descartados:
+        log.info("Modo de prueba de WhatsApp: %d elementos de números fuera de la lista, "
+                 "ignorados", descartados)
+    return payload
 
 
 # --- Vincular desde el perfil ------------------------------------------------
@@ -252,6 +286,7 @@ def simulador(request: Request, db: Session = Depends(get_db), tel: str = ""):
     return templates.TemplateResponse(
         request=request, name="admin_whatsapp_simulador.html",
         context={"user": admin, "active": "wa-sim", **template_context(),
+                 "modo_prueba": cliente.estado_modo_prueba(),
                  "flash": request.session.pop("wa_sim_flash", None),
                  "tel": telefono or "", "tel_crudo": tel, "telefonos": telefonos,
                  "mensajes": mensajes, "vinculado": vinculado, "personas": personas,

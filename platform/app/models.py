@@ -861,6 +861,13 @@ class Lease(Base):
     monthly_rent = Column(Numeric(12, 2), nullable=True)
     status = Column(Enum(LeaseStatusEnum), default=LeaseStatusEnum.active)
     created_by_user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    #: Cuándo se terminó DE VERDAD (el propietario pulsó «Terminar»), en UTC.
+    #: Distinta de `end_date`, que es la fecha de fin pactada y puede no
+    #: coincidir (un inquilino que se queda de mes a mes). NULL en los
+    #: contratos vigentes y en los terminados antes de existir la columna.
+    #: D-037 (ajuste 2026-12-08): los 5 años cuentan desde la más tardía entre
+    #: esta y `end_date` (`conservacion.fin_de_contrato`).
+    terminated_at = Column(DateTime, nullable=True)
 
 
 class TicketCategoryEnum(str, enum.Enum):
@@ -974,6 +981,11 @@ class TicketPhoto(Base):
     #: —`main.py` ya lo hace con `is_active`— y eso evita un UPDATE de relleno.
     phase = Column(String, nullable=False, default="report", server_default="report")
     created_at = Column(DateTime, server_default=func.now())
+    #: Conservación (D-037): cuándo y por qué se borraron los bytes. La fila
+    #: se queda —nada que sirva de registro se borra—; `stored_path` apunta a
+    #: un archivo que ya no existe y ninguna pantalla la muestra.
+    purged_at = Column(DateTime, nullable=True)
+    purged_reason = Column(String(120), nullable=True)
 
     ticket = relationship("MaintenanceTicket", back_populates="photos")
 
@@ -1089,6 +1101,9 @@ class WhatsAppLink(Base):
     revoked_at = Column(DateTime, nullable=True)
     #: `baja_por_whatsapp`, `perfil`, `reemplazado`, `usuario_inactivo`.
     revoked_reason = Column(String(40), nullable=True)
+    #: Cuándo vio por este teléfono el aviso corto de privacidad (D-037). NULL:
+    #: todavía no; el bot se lo muestra antes de pedirle la primera foto.
+    privacy_notice_shown_at = Column(DateTime, nullable=True)
 
     __table_args__ = (
         Index("ux_whatsapp_links_activo", "phone_e164", unique=True,

@@ -217,7 +217,9 @@ def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db
     if ticket is None:
         raise HTTPException(status_code=404, detail="Ticket no encontrado")
     events = db.query(TicketEvent).filter(TicketEvent.ticket_id == ticket.id).order_by(TicketEvent.id).all()
-    photos = db.query(TicketPhoto).filter(TicketPhoto.ticket_id == ticket.id).all()
+    # Las purgadas por conservación (D-037) conservan la fila, no la imagen.
+    photos = db.query(TicketPhoto).filter(TicketPhoto.ticket_id == ticket.id,
+                                          TicketPhoto.purged_at.is_(None)).all()
     return templates.TemplateResponse(
         request=request, name="tenant_ticket_detail.html",
         context=_ctx(request, user, ticket=ticket, events=events, photos=photos),
@@ -262,7 +264,8 @@ def ticket_photo(ticket_id: int, photo_id: int, request: Request, db: Session = 
         raise HTTPException(status_code=404, detail="No encontrado")
     photo = (
         db.query(TicketPhoto)
-        .filter(TicketPhoto.id == photo_id, TicketPhoto.ticket_id == ticket.id)
+        .filter(TicketPhoto.id == photo_id, TicketPhoto.ticket_id == ticket.id,
+                TicketPhoto.purged_at.is_(None))
         .first()
     )
     if photo is None:

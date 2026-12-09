@@ -274,6 +274,23 @@ def on_startup() -> None:
     # Candado legal: en modo real exige la referencia del visto bueno de Legal.
     # Mientras no exista, la app no puede guardar datos personales reales.
     require_legal_clearance_for_live()
+    # WhatsApp: el modo de prueba con teléfonos reales solo existe en
+    # simulación; con datos reales se niega a arrancar (CEO, 2026-12-08).
+    from .whatsapp import cliente as _wa_cliente
+
+    _wa_cliente.validar_modo_prueba_al_arrancar()
+    if _wa_cliente.modo_prueba_solicitado():
+        # N1 de QA: pedido pero sin cumplir las condiciones queda apagado (lo
+        # seguro), y se dice por qué. Nunca se escriben los números.
+        import logging as _logging
+
+        _activo, _motivo = _wa_cliente.estado_modo_prueba()
+        _wa_log = _logging.getLogger("aura.whatsapp")
+        if _activo:
+            _wa_log.warning("Modo de prueba de WhatsApp con teléfonos reales: %s", _motivo)
+        else:
+            _wa_log.warning("WHATSAPP_MODO_PRUEBA=1 pero el modo NO está activo (nada sale "
+                            "hacia Meta): %s", _motivo)
 
     Base.metadata.create_all(bind=engine)
     _ensure_property_site_ref()
@@ -299,6 +316,29 @@ def on_startup() -> None:
         _wa_bot.purgar_abandonadas(_purga_db, forzar=True)
     finally:
         _purga_db.close()
+
+    # D-037 · conservación de 5 años desde que termina el contrato: borra los
+    # bytes vencidos de documentos compartidos y fotos de tickets y conserva
+    # las filas. Idempotente; una falla se registra y el arranque sigue. Va
+    # aquí, antes del bloque de siembra, por la misma razón que la de arriba.
+    try:
+        from . import conservacion as _conservacion
+
+        _cons_db = SessionLocal()
+        try:
+            # Con datos reales, apagada por omisión: solo conteo en seco
+            # (CONSERVACION_PURGA_ACTIVA, decisión del CEO 2026-12-08).
+            _cons = _conservacion.al_arrancar(_cons_db)
+            if is_mock() and (_cons.documentos or _cons.fotos):
+                _como = "se purgarían (conteo en seco)" if _cons.en_seco else "purgados"
+                print(f"  [conservación D-037] {_como}: documentos {_cons.documentos}, "
+                      f"fotos {_cons.fotos}")
+        finally:
+            _cons_db.close()
+    except Exception:  # noqa: BLE001 — limpieza: nunca tumba el arranque
+        import logging
+
+        logging.getLogger("aura.conservacion").exception("Conservación D-037 no pudo correr")
 
     if is_mock():
         print("=" * 72)

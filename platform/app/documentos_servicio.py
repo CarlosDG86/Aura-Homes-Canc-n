@@ -1,9 +1,14 @@
 """Expediente compartido por casa: propietario ↔ inquilino (MODULO_DOCUMENTOS.md).
 
-Un solo lugar para «cómo entra un documento al expediente», usado por la web y
-por WhatsApp, por la misma razón que `tickets_servicio`: dos copias de las
-reglas acaban divergiendo, y aquí las reglas son de aislamiento y de datos
-personales sensibles (una INE, un comprobante de domicilio).
+Un solo lugar para «cómo entra un documento al expediente», por la misma razón
+que `tickets_servicio`: dos copias de las reglas acaban divergiendo, y aquí las
+reglas son de aislamiento y de datos personales sensibles (una INE, un
+comprobante de domicilio).
+
+Desde D-037 **solo la web sube documentos**: WhatsApp contesta con el enlace a
+«Documentos» y no guarda nada. `source="whatsapp"` queda en `FUENTES` porque
+hay filas anteriores que lo llevan. La conservación (5 años desde el fin del
+contrato) vive en `conservacion.py`.
 
 ## Por qué es un módulo aparte de `documents`
 

@@ -327,7 +327,7 @@ with TestClient(app) as boot:
           ca.get(f"/owner/gastos/{vid}/comprobante/{docid}").status_code == 404)
 
     print("\n== 19. La puerta legal alcanza a la nota del gasto ==")
-    r = crear(note="Llámalo al 9981234567", expense_date=f"{ANIO + 1}-02-02")
+    r = crear(note="Llámalo al +44 7700 900123", expense_date=f"{ANIO + 1}-02-02")
     check("un teléfono en la nota se rechaza en pruebas", r.status_code == 400,
           f"-> {r.status_code}")
 

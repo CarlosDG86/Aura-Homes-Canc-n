@@ -220,7 +220,7 @@ with TestClient(app) as c:
           db.query(User).filter(User.email == "oa@example.com").first().contact_phone == "+52 555 0100 9999")
     db.close()
     t = tok(ca, "/owner/perfil")
-    r = ca.post("/owner/perfil", data={"name": "Owner A", "contact_phone": "+52 998 1234567",
+    r = ca.post("/owner/perfil", data={"name": "Owner A", "contact_phone": "+44 7700 900123",
                 "csrf_token": t})
     check("telefono real rechazado en pruebas -> 400", r.status_code == 400, f"({r.status_code})")
 

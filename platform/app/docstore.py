@@ -174,10 +174,10 @@ def _limpiar_imagen(datos: bytes, tipo: str) -> bytes:
 def validar_expediente(datos: bytes) -> Tuple[str, bytes]:
     """Valida un archivo para el expediente. Devuelve `(tipo, bytes_limpios)`.
 
-    Aparte de `guardar_bytes_expediente` para que WhatsApp pueda validar al
-    RECIBIR el archivo y decirlo en el acto («pasa de 5 MB»), en vez de
-    después de que la persona eligió categoría y confirmó. Las imágenes salen
-    ya sin metadatos, así que lo que se aparte en espera tampoco lleva GPS.
+    Nació aparte de `guardar_bytes_expediente` para que WhatsApp validara al
+    recibir el archivo; desde D-037 WhatsApp ya no recibe documentos y solo
+    la llama `guardar_bytes_expediente` (web, incluida la foto de cámara). Las
+    imágenes salen sin metadatos.
     """
     if not datos:
         raise HTTPException(status_code=400, detail="El archivo llegó vacío.")
@@ -256,9 +256,20 @@ def borrar_bytes(stored_path: str) -> bool:
     Los bytes desaparecen; la constancia de que el documento existió, no. Eso
     permite responder «aquí hubo un comprobante y se retiró tal día», que es
     distinto de «nunca hubo nada».
+
+    Devuelve `True` solo si el archivo **ya no está en disco** (se borró ahora
+    o ya no estaba). `False` si sigue ahí —un archivo bloqueado, un permiso—
+    o si la ruta se sale del almacén: quien marque la fila como purgada
+    tiene que mirar este valor (D-037, hallazgo M2 de QA).
     """
     try:
-        os.remove(ruta_absoluta(stored_path))
-        return True
-    except (OSError, HTTPException):
+        ruta = ruta_absoluta(stored_path)
+    except HTTPException:
         return False
+    try:
+        os.remove(ruta)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return not os.path.exists(ruta)

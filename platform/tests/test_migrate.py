@@ -90,6 +90,16 @@ CREATE TABLE properties (
     PRIMARY KEY (id),
     FOREIGN KEY(owner_id) REFERENCES users (id)
 );
+CREATE TABLE leases (
+    id INTEGER NOT NULL,
+    property_id INTEGER NOT NULL,
+    tenant_id INTEGER NOT NULL,
+    start_date DATE,
+    end_date DATE,
+    monthly_rent NUMERIC(12, 2),
+    status VARCHAR(6),
+    PRIMARY KEY (id)
+);
 """
 
 HASH = "$2b$12$abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTU"
@@ -106,6 +116,8 @@ con.executemany(
     "INSERT INTO properties (id, owner_id, title) VALUES (?,?,?)",
     [(1, 2, "Casa A"), (2, 2, "Casa B"), (3, 3, "Casa C")],
 )
+con.execute("INSERT INTO leases (id, property_id, tenant_id, end_date, status) "
+            "VALUES (1, 1, 2, '2024-01-31', 'ended')")
 con.commit()
 con.close()
 
@@ -201,6 +213,52 @@ check("los usuarios siguen idénticos", antes_u == otra_u)
 check("las propiedades siguen idénticas", antes_p == otra_p)
 check("no se duplicaron las cuentas", n_cuentas_2 == n_cuentas,
       f"-> {n_cuentas} luego {n_cuentas_2}")
+
+print("\n== 7. D-037: fecha real de término y columnas de conservación ==")
+check("leases.terminated_at", "terminated_at" in columnas(DB, "leases"))
+check("leases.created_by_user_id", "created_by_user_id" in columnas(DB, "leases"))
+con = sqlite3.connect(DB)
+fila = con.execute("SELECT id, end_date, status, terminated_at FROM leases").fetchall()
+con.close()
+check("el contrato terminado que ya existía sigue igual y SIN fecha de término inventada",
+      fila == [(1, "2024-01-31", "ended", None)], f"-> {fila}")
+# Sobre un esquema de antes de D-037, la función sola, dos veces.
+from sqlalchemy import create_engine  # noqa: E402
+
+from app import migrate  # noqa: E402
+
+DB2 = os.path.join(TMP, "pre_d037.db")
+con = sqlite3.connect(DB2)
+con.executescript("""
+CREATE TABLE leases (id INTEGER PRIMARY KEY, property_id INTEGER, tenant_id INTEGER,
+                     end_date DATE, status VARCHAR(6));
+CREATE TABLE whatsapp_links (id INTEGER PRIMARY KEY, user_id INTEGER);
+CREATE TABLE ticket_photos (id INTEGER PRIMARY KEY, ticket_id INTEGER, stored_path VARCHAR);
+INSERT INTO leases VALUES (7, 1, 2, '2023-05-01', 'ended');
+INSERT INTO ticket_photos VALUES (3, 1, 'tickets/1/a.jpg');
+""")
+con.commit(); con.close()
+eng2 = create_engine(f"sqlite:///{DB2}")
+try:
+    migrate._ensure_columnas_d037(eng2)
+    migrate._ensure_columnas_d037(eng2)
+    dos_veces = True
+except Exception as exc:  # noqa: BLE001
+    dos_veces = False
+    print("   ", exc)
+eng2.dispose()
+check("_ensure_columnas_d037 corre dos veces sin fallar", dos_veces)
+check("añade leases.terminated_at", "terminated_at" in columnas(DB2, "leases"))
+check("añade whatsapp_links.privacy_notice_shown_at",
+      "privacy_notice_shown_at" in columnas(DB2, "whatsapp_links"))
+check("añade ticket_photos.purged_at y purged_reason",
+      {"purged_at", "purged_reason"} <= set(columnas(DB2, "ticket_photos")))
+con = sqlite3.connect(DB2)
+l7 = con.execute("SELECT id, end_date, status, terminated_at FROM leases").fetchall()
+f3 = con.execute("SELECT id, stored_path, purged_at FROM ticket_photos").fetchall()
+con.close()
+check("las filas viejas siguen ahí, con las columnas nuevas en NULL",
+      l7 == [(7, "2023-05-01", "ended", None)] and f3 == [(3, "tickets/1/a.jpg", None)])
 
 print(f"\nRESULTADO: {ok} pasaron, {fail} fallaron")
 sys.exit(1 if fail else 0)

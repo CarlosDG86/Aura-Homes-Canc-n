@@ -167,8 +167,12 @@ def consumir_codigo(db, telefono: str, codigo: str) -> Tuple[str, Optional[objec
         return BLOQUEADO, None
 
     # Candado 3 aplicado al canal: en simulación solo se vinculan teléfonos
-    # del rango reservado, que no corresponden a ninguna línea real.
-    if is_mock() and not MOCK_PHONE_RE.match(telefono or ""):
+    # del rango reservado, que no corresponden a ninguna línea real. Única
+    # excepción: los de la lista del modo de prueba con teléfonos reales
+    # (`cliente.es_numero_prueba`, solo con ese modo activo).
+    from .cliente import es_numero_prueba
+
+    if is_mock() and not (MOCK_PHONE_RE.match(telefono or "") or es_numero_prueba(telefono)):
         return TELEFONO_NO_PERMITIDO, None
 
     ahora = _ahora()
@@ -213,6 +217,18 @@ def revocar(db, vinculo, motivo: str, commit: bool = True) -> None:
     vinculo.revoked_reason = (motivo or "")[:40]
     if commit:
         db.commit()
+
+
+def marcar_aviso_privacidad(db, vinculo) -> None:
+    """Anota que este vínculo ya vio el aviso corto de privacidad (D-037).
+
+    Solo la primera vez: la fecha que queda es cuándo se mostró, no la última
+    vez que se repitió. Sin vínculo (no debería pasar) no hace nada.
+    """
+    if vinculo is None or getattr(vinculo, "privacy_notice_shown_at", None) is not None:
+        return
+    vinculo.privacy_notice_shown_at = _ahora()
+    db.commit()
 
 
 def desvincular_usuario(db, user_id: int, motivo: str) -> bool:

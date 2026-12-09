@@ -12,7 +12,7 @@ dentro de la plataforma correría con su mismo origen.
 from __future__ import annotations
 
 import os
-from typing import Optional
+from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
@@ -28,9 +28,24 @@ from ..security import audit
 router = APIRouter(tags=["documentos"], include_in_schema=False)
 
 
-def _leer(archivo: Optional[UploadFile]) -> bytes:
-    if archivo is None or not archivo.filename:
-        raise HTTPException(status_code=400, detail="Elige un archivo.")
+def _uno(archivos: Optional[List[UploadFile]]) -> UploadFile:
+    """El único archivo de la subida, o 400.
+
+    La pantalla tiene dos formularios —«Elegir archivo» y «Tomar foto» (D-037)—
+    y cada uno manda UN archivo en el campo `archivo`. Si llega más de uno
+    (una petición armada a mano, o un navegador que junte los dos) no se
+    adivina cuál quería: no se guarda ninguno y se pide subir de uno en uno.
+    """
+    reales = [a for a in (archivos or []) if a is not None and a.filename]
+    if not reales:
+        raise HTTPException(status_code=400, detail="Elige un archivo o toma una foto.")
+    if len(reales) > 1:
+        raise HTTPException(status_code=400,
+                            detail="Sube un archivo a la vez. No se guardó ninguno.")
+    return reales[0]
+
+
+def _leer(archivo: UploadFile) -> bytes:
     # Un byte de más para distinguir «justo en el tope» de «pasado».
     return archivo.file.read(docstore.MAX_DOC_BYTES + 1)
 
@@ -106,7 +121,8 @@ def inquilino_documentos(request: Request, db: Session = Depends(get_db)):
 
 @router.post("/inquilino/documentos")
 def inquilino_subir(request: Request, db: Session = Depends(get_db),
-                    category: str = Form("otro"), archivo: Optional[UploadFile] = File(None),
+                    category: str = Form("otro"),
+                    archivo: Optional[List[UploadFile]] = File(None),
                     csrf_token: str = Form("")):
     from .tenant import _require_tenant
 
@@ -119,10 +135,9 @@ def inquilino_subir(request: Request, db: Session = Depends(get_db),
         raise HTTPException(status_code=404, detail="No encontrado")
     prop = db.get(Property, lease.property_id)
     try:
-        datos = _leer(archivo)
-        servicio.guardar(db, user=user, prop=prop, categoria=category, datos=datos,
-                         nombre=archivo.filename if archivo else None, source="web",
-                         request=request)
+        uno = _uno(archivo)
+        servicio.guardar(db, user=user, prop=prop, categoria=category, datos=_leer(uno),
+                         nombre=uno.filename, source="web", request=request)
         _tenant_flash(request, "ok", "Documento guardado. Tu propietario ya puede verlo.")
     except HTTPException as exc:
         if exc.status_code != 400:
@@ -208,7 +223,8 @@ def _volver_owner(propiedad) -> RedirectResponse:
 @router.post("/owner/documentos")
 def propietario_subir(request: Request, db: Session = Depends(get_db),
                       property_id: int = Form(...), category: str = Form("otro"),
-                      archivo: Optional[UploadFile] = File(None), csrf_token: str = Form("")):
+                      archivo: Optional[List[UploadFile]] = File(None),
+                      csrf_token: str = Form("")):
     from .owner_portal import _require_owner
 
     user, resp = _require_owner(request, db)
@@ -217,10 +233,9 @@ def propietario_subir(request: Request, db: Session = Depends(get_db),
     # 404 si la casa no es suya, antes de leer un solo byte.
     prop = assert_can_assign_property(db, user, property_id)
     try:
-        datos = _leer(archivo)
-        servicio.guardar(db, user=user, prop=prop, categoria=category, datos=datos,
-                         nombre=archivo.filename if archivo else None, source="web",
-                         request=request)
+        uno = _uno(archivo)
+        servicio.guardar(db, user=user, prop=prop, categoria=category, datos=_leer(uno),
+                         nombre=uno.filename, source="web", request=request)
         _owner_flash(request, "ok", f"Documento guardado en el expediente de {prop.title}.")
     except HTTPException as exc:
         if exc.status_code != 400:

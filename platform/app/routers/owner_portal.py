@@ -239,11 +239,14 @@ def ticket_detail(ticket_id: int, request: Request, db: Session = Depends(get_db
     events = db.query(TicketEvent).filter(TicketEvent.ticket_id == ticket.id).order_by(TicketEvent.id).all()
     # Las del inquilino al reportar y las del propietario van separadas: se
     # pintan en bloques distintos y tienen cupos distintos.
+    # Las purgadas por conservación (D-037) conservan la fila, no la imagen.
     photos = db.query(TicketPhoto).filter(
         TicketPhoto.ticket_id == ticket.id,
+        TicketPhoto.purged_at.is_(None),
         TicketPhoto.phase == "report").all()
     fotos_propietario = db.query(TicketPhoto).filter(
         TicketPhoto.ticket_id == ticket.id,
+        TicketPhoto.purged_at.is_(None),
         TicketPhoto.phase.in_(("work", "closing"))).all()
 
     from ..models import Document, Provider
@@ -516,9 +519,14 @@ def end_lease(lease_id: int, request: Request, db: Session = Depends(get_db),
     lease = scoped_leases(db, user).filter(Lease.id == lease_id).first()
     if lease is None:
         raise HTTPException(status_code=404, detail="Arrendamiento no encontrado")
+    # D-037: la fecha real de término queda registrada. Terminar dos veces no
+    # la mueve: la que cuenta es la primera.
+    if lease.terminated_at is None:
+        lease.terminated_at = datetime.now(timezone.utc).replace(tzinfo=None)
     lease.status = LeaseStatusEnum.ended
     db.commit()
-    audit(db, request, "lease.ended", actor=user, object_type="lease", object_id=lease.id)
+    audit(db, request, "lease.ended", actor=user, object_type="lease", object_id=lease.id,
+          meta=f"terminated_at={lease.terminated_at.isoformat()}")
     request.session["owner_flash"] = {"kind": "ok", "message": "Arrendamiento terminado."}
     return RedirectResponse(url="/owner/inquilinos", status_code=302)
 

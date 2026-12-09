@@ -9,6 +9,12 @@
   Sirve para aprobar los textos antes de que exista el número.
 </p>
 
+<p class="{{ 'alert alert-error' if modo_prueba[0] else 'hint' }}">
+  <strong>Modo de prueba con teléfonos reales:</strong> {{ modo_prueba[1] }}.
+  {% if modo_prueba[0] %}Los mensajes a los números de la lista salen de verdad por WhatsApp; los de
+  este simulador, no.{% endif %}
+</p>
+
 {% if flash %}
 <div class="alert alert-{{ 'error' if flash.kind == 'error' else 'success' }}">{{ flash.message }}</div>
 {% endif %}

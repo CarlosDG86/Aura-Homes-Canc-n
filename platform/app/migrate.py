@@ -146,6 +146,46 @@ def _ensure_columnas_e12(engine) -> None:
                     conn.execute(text(ddl))
 
 
+def _ensure_columnas_d037(engine) -> None:
+    """Columnas de D-037: aviso de privacidad y conservación de fotos.
+
+    - `whatsapp_links.privacy_notice_shown_at`: cuándo vio el aviso corto.
+      NULL en los vínculos que ya existían, que es justo lo que hace que el
+      bot se lo muestre la primera vez que les pida fotos.
+    - `ticket_photos.purged_at` / `purged_reason`: la foto cuyos bytes se
+      borraron por conservación vencida conserva su fila.
+    - `leases.terminated_at`: cuándo se terminó DE VERDAD el contrato (al
+      pulsar «Terminar»), distinta de la fecha de fin pactada (`end_date`).
+      Los contratos que ya estaban terminados quedan en NULL: no se inventa
+      una fecha que nadie registró.
+
+    Todas nullable y sin relleno: idempotente como las demás.
+    """
+    if not engine.url.get_backend_name().startswith("sqlite"):
+        return
+    porTabla = {
+        "whatsapp_links": {
+            "privacy_notice_shown_at":
+                "ALTER TABLE whatsapp_links ADD COLUMN privacy_notice_shown_at DATETIME",
+        },
+        "ticket_photos": {
+            "purged_at": "ALTER TABLE ticket_photos ADD COLUMN purged_at DATETIME",
+            "purged_reason": "ALTER TABLE ticket_photos ADD COLUMN purged_reason VARCHAR(120)",
+        },
+        "leases": {
+            "terminated_at": "ALTER TABLE leases ADD COLUMN terminated_at DATETIME",
+        },
+    }
+    with engine.begin() as conn:
+        for tabla, columnas in porTabla.items():
+            cols = {r[1] for r in conn.execute(text(f"PRAGMA table_info({tabla})"))}
+            if not cols:
+                continue  # la tabla no existe todavía; create_all se encarga
+            for nombre, ddl in columnas.items():
+                if nombre not in cols:
+                    conn.execute(text(ddl))
+
+
 def _ensure_missing_indexes(engine) -> None:
     """Índices nuevos y deuda acumulada, todos con `IF NOT EXISTS`.
 
@@ -483,6 +523,7 @@ def migrar(engine, SessionLocal, verbose: bool = False) -> dict:
     _ensure_account_columns(engine)
     _ensure_login_attempt_kind(engine)
     _ensure_columnas_e12(engine)
+    _ensure_columnas_d037(engine)
     _ensure_missing_indexes(engine)
     resumen = _backfill_accounts(engine, SessionLocal)
     if verbose and not resumen["omitida"]:

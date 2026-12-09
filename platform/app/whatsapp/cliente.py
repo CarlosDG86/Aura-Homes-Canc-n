@@ -15,6 +15,11 @@ llama a Meta. Hay tres desenlaces y ninguno más:
   archivo que abre una conexión saliente para enviar. Las pruebas la
   sustituyen por una trampa que falla si alguien la invoca en simulación.
 
+Excepción explícita, apagada por omisión: el **modo de prueba con teléfonos
+reales** (`WHATSAPP_MODO_PRUEBA`, ver `modo_prueba_activo`). En simulación, y
+solo hacia los números de `WHATSAPP_PRUEBA_NUMEROS`, el mensaje sale por
+`_transporte_live`; a cualquier otro número sigue siendo simulado.
+
 ## Qué se guarda
 
 El cuerpo del mensaje se guarda **solo en simulación**, igual que
@@ -52,11 +57,6 @@ MAX_BOTONES = 3
 MAX_TITULO_BOTON = 20
 MAX_CUERPO_TEXTO = 4096
 MAX_CUERPO_BOTONES = 1024
-#: Mensajes de lista: límites de Meta. Igual que con los botones, pasarlos es
-#: un error de programación y no algo que se recorte en silencio.
-MAX_FILAS_LISTA = 10
-MAX_TITULO_FILA = 24
-MAX_BOTON_LISTA = 20
 
 #: Idioma de las plantillas. Español de México: es lo que Meta aprueba y lo
 #: que lee un inquilino en Cancún.
@@ -100,17 +100,11 @@ def canal_configurado() -> bool:
     return bool(phone_number_id() and token())
 
 
-def transporte_live_disponible() -> bool:
-    """Doble condición, y las dos son obligatorias: modo real Y credenciales.
-
-    Por separado ninguna basta. Unas credenciales puestas por error en la
-    máquina de pruebas no deben hacer salir nada; un `DATA_MODE=live` sin
-    credenciales no tiene a dónde llamar.
-    """
-    return (not is_mock()) and canal_configurado()
-
-
 # --- Teléfonos ---------------------------------------------------------------
+
+
+#: El rango reservado de pruebas (`mockmode.MOCK_PHONE_RE`) con el «1» de México.
+_RESERVADO_CON_1 = re.compile(r"^52155501\d{6}$")
 
 
 def normalizar_telefono(crudo: str) -> Optional[str]:
@@ -118,10 +112,13 @@ def normalizar_telefono(crudo: str) -> Optional[str]:
 
     Meta entrega el número sin `+`. Los móviles mexicanos a veces llegan con
     el «1» de marcación antigua (`521...`); se quita para que un mismo
-    teléfono no figure dos veces con formatos distintos.
+    teléfono no figure dos veces con formatos distintos. Vale para un móvil
+    real (13 dígitos con el «1») y para el rango reservado de pruebas
+    `+52 555 01XX XXXX` escrito con el «1» (`52155501…`, 14 dígitos), para
+    poder probar ese formato sin usar números con forma de línea real.
     """
     digitos = re.sub(r"\D", "", crudo or "")
-    if digitos.startswith("521") and len(digitos) == 13:
+    if digitos.startswith("521") and (len(digitos) == 13 or _RESERVADO_CON_1.match(digitos)):
         digitos = "52" + digitos[3:]
     if not 8 <= len(digitos) <= 15:
         return None
@@ -130,6 +127,91 @@ def normalizar_telefono(crudo: str) -> Optional[str]:
 
 def _destino(telefono_e164: str) -> str:
     return re.sub(r"\D", "", telefono_e164 or "")
+
+
+# --- Modo de prueba con teléfonos reales (CEO, 2026-12-08) -------------------
+#
+# En simulación nada sale hacia Meta. Para probar el bot con teléfonos de
+# verdad (los del CEO y su equipo) sin pasar a `live` —que exige Legal— existe
+# este modo, APAGADO por omisión. Solo se activa si se cumplen TODAS:
+#
+# - `DATA_MODE=mock` (en `live` el arranque se niega: ver
+#   `validar_modo_prueba_al_arrancar`);
+# - `WHATSAPP_MODO_PRUEBA=1`;
+# - `WHATSAPP_PRUEBA_NUMEROS` con al menos un número (E.164, separados por
+#   comas; NUNCA números reales en el repositorio);
+# - credenciales del canal (`WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_TOKEN`) y
+#   `WHATSAPP_APP_SECRET`, para que los webhooks entrantes se verifiquen.
+#
+# Activo: los mensajes a números de la lista salen de verdad (y se registran
+# como siempre); a cualquier otro número no sale nada (simulado). Los webhooks
+# de números fuera de la lista se ignoran sin procesar, y la descarga real de
+# fotos solo se hace para remitentes de la lista. La IA sigue apagada salvo
+# `WHATSAPP_MOCK_ALLOW_AI=1`.
+
+
+def modo_prueba_solicitado() -> bool:
+    return _env("WHATSAPP_MODO_PRUEBA").lower() in {"1", "true", "yes", "si", "sí"}
+
+
+def numeros_prueba() -> frozenset:
+    """La lista, normalizada igual que los entrantes (`521…` y `52…` coinciden)."""
+    crudos = _env("WHATSAPP_PRUEBA_NUMEROS").split(",")
+    return frozenset(n for n in (normalizar_telefono(c) for c in crudos if c.strip()) if n)
+
+
+def estado_modo_prueba() -> Tuple[bool, str]:
+    """`(activo, motivo)`. El motivo dice la causa exacta; nunca incluye números.
+
+    Lo usan el arranque (log) y el simulador del administrador (N1 de QA): si
+    alguien pone `WHATSAPP_MODO_PRUEBA=1` y algo falta, el modo queda apagado
+    —es lo seguro— pero se dice por qué.
+    """
+    if not modo_prueba_solicitado():
+        return False, "apagado (WHATSAPP_MODO_PRUEBA no está en 1)"
+    if not is_mock():
+        return False, "no se admite con DATA_MODE=live"
+    faltan = [n for n, v in (("WHATSAPP_PHONE_NUMBER_ID", phone_number_id()),
+                             ("WHATSAPP_TOKEN", token()),
+                             ("WHATSAPP_APP_SECRET", app_secret())) if not v]
+    if faltan:
+        return False, "inactivo: falta " + ", ".join(faltan)
+    entradas = [c for c in _env("WHATSAPP_PRUEBA_NUMEROS").split(",") if c.strip()]
+    if not entradas:
+        return False, "inactivo: WHATSAPP_PRUEBA_NUMEROS está vacía"
+    invalidas = sum(1 for c in entradas if normalizar_telefono(c) is None)
+    validos = len(numeros_prueba())
+    if not validos:
+        return False, ("inactivo: ningún número válido en WHATSAPP_PRUEBA_NUMEROS "
+                       "(van en E.164, separados por comas)")
+    aviso = (f"; {invalidas} entrada(s) inválida(s) ignorada(s) (separa con comas)"
+             if invalidas else "")
+    return True, f"ACTIVO con {validos} número(s){aviso}"
+
+
+def modo_prueba_activo() -> bool:
+    """¿Está activo el modo de prueba con teléfonos reales? (todas las condiciones)."""
+    return estado_modo_prueba()[0]
+
+
+def es_numero_prueba(telefono: str) -> bool:
+    """`True` solo con el modo activo y si `telefono` está en la lista."""
+    if not modo_prueba_activo():
+        return False
+    tel = normalizar_telefono(telefono or "")
+    return bool(tel) and tel in numeros_prueba()
+
+
+def validar_modo_prueba_al_arrancar() -> None:
+    """En `live` el modo de prueba no tiene sentido: se niega a arrancar.
+
+    Con datos reales todo sale a todos; dejar la variable puesta haría creer
+    que los envíos siguen limitados a una lista. Mejor un error claro.
+    """
+    if modo_prueba_solicitado() and not is_mock():
+        raise RuntimeError(
+            "WHATSAPP_MODO_PRUEBA solo se admite con DATA_MODE=mock. Quítala para "
+            "arrancar con datos reales.")
 
 
 # --- Plantillas (las registra el CEO en Meta) --------------------------------
@@ -227,7 +309,9 @@ def _transporte_live(payload: dict) -> str:
     """Llama a Meta. Devuelve el `wa_message_id` que asigna Meta.
 
     Única salida de red para enviar. Solo se alcanza a través de
-    `_registrar_y_enviar` cuando `transporte_live_disponible()` es cierto.
+    `_registrar_y_enviar`: en `live` con el canal configurado, o en
+    simulación hacia un número de la lista del modo de prueba
+    (`es_numero_prueba`).
     """
     import httpx
 
@@ -269,7 +353,7 @@ def _registrar_y_enviar(db, telefono: str, payload: dict, *, kind: str, cuerpo: 
         meta=json.dumps(meta, ensure_ascii=False) if meta else None,
         created_at=_ahora(),
     )
-    if is_mock():
+    if is_mock() and not es_numero_prueba(telefono):
         # Identificador propio con prefijo inconfundible: si alguna vez una
         # fila simulada apareciera en la base real, se reconoce a simple vista.
         fila.wa_message_id = f"sim-out-{uuid.uuid4().hex}"
@@ -277,6 +361,7 @@ def _registrar_y_enviar(db, telefono: str, payload: dict, *, kind: str, cuerpo: 
     elif not canal_configurado():
         fila.status = "canal_apagado"
     else:
+        # `live`, o modo de prueba con un número de la lista: sale de verdad.
         payload = {"messaging_product": "whatsapp", "recipient_type": "individual",
                    "to": _destino(telefono), **payload}
         try:
@@ -288,6 +373,15 @@ def _registrar_y_enviar(db, telefono: str, payload: dict, *, kind: str, cuerpo: 
     db.add(fila)
     db.commit()
     return fila
+
+
+#: Estados de `WhatsAppMessage` que cuentan como «el mensaje salió».
+ESTADOS_ENVIADO = ("enviado", "simulado")
+
+
+def fue_enviado(fila) -> bool:
+    """`True` si el mensaje salió (o se simuló). `canal_apagado` y `error`, no."""
+    return getattr(fila, "status", None) in ESTADOS_ENVIADO
 
 
 def enviar_texto(db, telefono: str, texto: str, **kw):
@@ -322,37 +416,6 @@ def enviar_botones(db, telefono: str, texto: str, botones: Iterable[Tuple[str, s
     }
     meta = {"botones": [{"id": i, "titulo": t} for i, t in botones]}
     return _registrar_y_enviar(db, telefono, payload, kind=kw.pop("kind", "botones"),
-                               cuerpo=texto, meta=meta, **kw)
-
-
-def enviar_lista(db, telefono: str, texto: str, boton: str,
-                 filas: Iterable[Tuple[str, str]], **kw):
-    """Mensaje de lista: un botón que despliega hasta diez filas `(id, título)`.
-
-    Se usa cuando las opciones no caben en tres botones (las categorías del
-    expediente, las casas de un propietario).
-    """
-    filas = list(filas)
-    if not 1 <= len(filas) <= MAX_FILAS_LISTA:
-        raise ValueError(f"WhatsApp admite de 1 a {MAX_FILAS_LISTA} filas ({len(filas)}).")
-    if not boton or len(boton) > MAX_BOTON_LISTA:
-        raise ValueError(f"Botón de lista inválido: «{boton}».")
-    for _id, titulo in filas:
-        if not titulo or len(titulo) > MAX_TITULO_FILA:
-            raise ValueError(f"Título de fila demasiado largo: «{titulo}».")
-    texto = (texto or "")[:MAX_CUERPO_BOTONES]
-    payload = {
-        "type": "interactive",
-        "interactive": {
-            "type": "list",
-            "body": {"text": texto},
-            "action": {"button": boton,
-                       "sections": [{"title": boton,
-                                     "rows": [{"id": i, "title": t} for i, t in filas]}]},
-        },
-    }
-    meta = {"lista": {"boton": boton, "filas": [{"id": i, "titulo": t} for i, t in filas]}}
-    return _registrar_y_enviar(db, telefono, payload, kind=kw.pop("kind", "lista"),
                                cuerpo=texto, meta=meta, **kw)
 
 
@@ -417,7 +480,8 @@ def _descarga_live(media_id: str, max_bytes: int) -> Tuple[bytes, str]:
     return datos, info.get("mime_type") or ""
 
 
-def descargar_media(media_id: str, max_bytes: Optional[int] = None) -> Tuple[bytes, str]:
+def descargar_media(media_id: str, max_bytes: Optional[int] = None,
+                    telefono: Optional[str] = None) -> Tuple[bytes, str]:
     """Bytes y tipo MIME de una foto o documento recibido. Lanza `MediaNoDisponible`.
 
     En simulación se LEE sin consumir: un documento se descarga al confirmar,
@@ -426,7 +490,9 @@ def descargar_media(media_id: str, max_bytes: Optional[int] = None) -> Tuple[byt
     """
     from ..uploads import MAX_BYTES
 
-    if is_mock():
+    if is_mock() and not (media_id not in _MEDIA_SIMULADA and es_numero_prueba(telefono or "")):
+        # En simulación, la foto real solo se baja si la mandó un número de la
+        # lista del modo de prueba; si no, solo existen las del simulador.
         if media_id not in _MEDIA_SIMULADA:
             raise MediaNoDisponible("El archivo simulado ya no está disponible.")
         datos, mime = _MEDIA_SIMULADA[media_id]

@@ -481,6 +481,55 @@ la plataforma.
 «+»; el reporte por menú está en todos) y la regla de que un límite de plan nunca impide reportar
 una avería. Especificación: `docs/whatsapp/FASE_B_AGENTE.md`.
 
+### D-037 · Documentos de usuarios: WhatsApp solo para fotos de tickets, aviso previo y 5 años de conservación (2026-12-04 / 2026-12-08)
+
+Decisiones del Owner registradas en Drive el 2026-12-04 («Decisiones del Owner: documentos de
+usuarios», cierra las cinco de «Legal v3»), con los ajustes que dio en la sesión de Desarrollo
+del 2026-12-08.
+
+1. **Fotos de personas: nunca se piden**, en ningún canal ni etapa. Si alguien las manda por su
+   cuenta, se eliminan y no se usan para evaluar.
+2. **Conservación con contrato: 5 años contados desde que TERMINA el contrato.** Aplica a los
+   documentos del inquilino y del propietario y, por decisión del 2026-12-08, **también a las
+   fotos de los tickets**. Pasado el plazo se borran los bytes y **se conserva el renglón**
+   (regla «nada que sirva de registro se borra»).
+3. **Conservación sin contrato: 90 días** desde que concluye el proceso. No aplica hoy al
+   expediente compartido, que solo tiene inquilinos con contrato.
+4. **WhatsApp solo recibe fotos de tickets.** Cualquier otro documento se sube en la plataforma;
+   el bot responde con un enlace a la página de documentos. La página de carga **debe permitir
+   tomar la foto con la cámara del teléfono** (2026-12-08). Antes del primer archivo de cada
+   persona, el bot muestra el **aviso corto de privacidad**.
+5. **Los documentos no entran a `platform.db` todavía:** sigue D-016. Se revisa cuando haya
+   revisión legal firmada.
+
+**Por qué:** WhatsApp deja de ser un repositorio de documentos sensibles y pasa a ser solo una
+puerta de entrada; el borrado es demostrable solo en un canal con control de acceso. Cinco años
+desde el fin del contrato cubren una revisión del SAT o un pleito por el depósito. **El abogado
+debe confirmar** que cubren la obligación fiscal y la prescripción en Quintana Roo.
+
+**Corrección al documento de Drive:** su punto 4.1 dice que el enlace no puede existir hasta que
+se construya el aislamiento entre cuentas (E9). E9 ya está construido y probado; lo que falta es
+una dirección pública para la plataforma.
+
+**Abierto:** el contrato de encargado de datos con cada cliente arrendador; qué ve un inquilino
+nuevo del expediente de la casa (Opción A o B); dónde se aloja la plataforma (el plan de riesgos
+C-5 excluye el Mac mini y la guía de Infra lo propone; el Owner aún no compra equipo y lo deja
+pendiente, 2026-12-08).
+
+**Ajuste 2026-12-08 (CEO, tras la revisión de QA):**
+- **Desde qué fecha cuentan los 5 años:** la más tardía entre la fecha de fin pactada
+  (`end_date`) y la fecha real de término (`terminated_at`, que ahora registra «Terminar»). Si
+  solo existe una, esa. Un contrato no terminado no dispara nada aunque su fecha pactada haya
+  pasado. *Por qué:* conservar lo más largo; un inquilino que se queda de mes a mes no pierde
+  sus documentos antes de tiempo.
+- **Con datos reales la purga queda APAGADA** hasta que el abogado confirme los 5 años
+  (`CONSERVACION_PURGA_ACTIVA`, apagada por omisión en `live`). Apagada, el arranque solo hace
+  un conteo en seco (log y bitácora `conservacion.conteo`). En simulación purga, para poder
+  probarla.
+- **Renovaciones: sí reinician el plazo.** Lo de un inquilino en una casa cuenta desde el fin de
+  su contrato más reciente en esa casa (misma cuenta); si tiene alguno vigente ahí, nada suyo
+  se purga. Los contratos en otra casa no cuentan.
+
 ---
 
 ## D-017 · Pospuesta — SUPERADA por la orden del 2026-10-14
@@ -540,7 +589,7 @@ planes), **D-019** (prueba y precio), **D-020** (migración), **D-021** (punto 6
   contrato con un cliente.
 - Aviso de privacidad y términos del sitio público siguen sin texto mientras el formulario ya
   pide nombre, correo y teléfono.
-- Retención de comprobantes fiscales y de fotos de tickets: pendiente (D-026).
+- Retención de comprobantes fiscales: pendiente (D-026). Fotos de tickets y documentos compartidos: 5 años desde el fin del contrato (D-037), a confirmar por el abogado.
 - Todo documento legal es investigación o borrador, nunca asesoría; revisión de abogado mexicano
   titulado antes de publicar.
 

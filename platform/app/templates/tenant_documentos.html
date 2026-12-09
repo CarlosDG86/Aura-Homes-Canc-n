@@ -16,6 +16,9 @@
 
 <section class="card">
   <h2>Subir un documento</h2>
+  {# Dos formularios, uno por camino, cada uno con UN archivo: no hay forma de
+     mandar los dos a la vez, y si una petición trae dos el servidor no guarda
+     ninguno (D-037). #}
   <form method="post" action="/inquilino/documentos" enctype="multipart/form-data" class="form-grid">
     {{ csrf_input(request) }}
     <label>Tipo de documento
@@ -23,12 +26,27 @@
         {% for clave, nombre in categorias.items() %}<option value="{{ clave }}">{{ nombre }}</option>{% endfor %}
       </select>
     </label>
-    <label>Archivo (PDF, JPG o PNG, hasta {{ max_mb }} MB)
+    <label>Elegir archivo (PDF, JPG o PNG, hasta {{ max_mb }} MB)
       <input type="file" name="archivo" accept="application/pdf,image/jpeg,image/png" required>
     </label>
-    <div class="form-actions"><button class="btn btn-primary" type="submit">Subir</button></div>
+    <div class="form-actions"><button class="btn btn-primary" type="submit">Subir archivo</button></div>
   </form>
-  <p class="hint">También puedes mandarlo por WhatsApp al número de la plataforma, si lo tienes vinculado.</p>
+  <h3>O tómale una foto con tu teléfono</h3>
+  <form method="post" action="/inquilino/documentos" enctype="multipart/form-data" class="form-grid">
+    {{ csrf_input(request) }}
+    <label>Tipo de documento
+      <select name="category" required>
+        {% for clave, nombre in categorias.items() %}<option value="{{ clave }}">{{ nombre }}</option>{% endfor %}
+      </select>
+    </label>
+    {# `capture="environment"` abre la cámara trasera del teléfono; es HTML,
+       no JavaScript. En un ordenador se comporta como un selector normal. #}
+    <label>Tomar foto
+      <input type="file" name="archivo" accept="image/*" capture="environment" required>
+    </label>
+    <div class="form-actions"><button class="btn btn-primary" type="submit">Subir foto</button></div>
+  </form>
+  <p class="hint">La foto se guarda sin su ubicación GPS. Los documentos se suben solo aquí: por WhatsApp únicamente se reciben las fotos de un reporte de mantenimiento.</p>
 </section>
 
 <section class="card">

@@ -169,7 +169,8 @@ def calcular(db, propiedades: list, anio: int) -> Vista:
     ids_ticket = [t.id for t in v.tickets]
     if ids_ticket:
         v.fotos = (db.query(TicketPhoto)
-                   .filter(TicketPhoto.ticket_id.in_(ids_ticket))
+                   .filter(TicketPhoto.ticket_id.in_(ids_ticket),
+                           TicketPhoto.purged_at.is_(None))
                    .order_by(TicketPhoto.id).all())
     return v
 

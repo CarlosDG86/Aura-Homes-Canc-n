@@ -28,6 +28,7 @@ os.environ["WHATSAPP_VERIFY_TOKEN"] = "token-de-saludo"
 os.environ["WHATSAPP_PHONE_NUMBER_ID"] = ""
 os.environ["WHATSAPP_TOKEN"] = ""
 os.environ["WHATSAPP_DISPLAY_NUMBER"] = ""
+os.environ["PUBLIC_BASE_URL"] = ""
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 from fastapi.testclient import TestClient
@@ -110,7 +111,7 @@ def mensaje(frm, texto=None, boton=None, imagen=None, tipo=None, contexto=None, 
     else:
         msg.update(type="text", text={"body": texto or ""})
     if contexto:
-        msg["context"] = {"from": "529990000000", "id": contexto}
+        msg["context"] = {"from": "5255501000000", "id": contexto}
     return msg
 
 def cuerpo_de(*msgs, statuses=None):
@@ -250,7 +251,7 @@ with TestClient(app) as c:
     r = cta.get("/inquilino/perfil")
     check("perfil muestra el bloque de WhatsApp", "Vincular WhatsApp" in r.text)
     check("avisa que el canal no está activo", "todavía no está activo" in r.text)
-    os.environ["WHATSAPP_DISPLAY_NUMBER"] = "+52 998 000 0000"
+    os.environ["WHATSAPP_DISPLAY_NUMBER"] = "+52 555 0100 0000"
     t = tok(cta, "/inquilino/perfil")
     r = cta.post("/inquilino/whatsapp/vincular", data={"csrf_token": t})
     m = re.search(r"AURA-\d{6}", r.text)
@@ -288,7 +289,9 @@ with TestClient(app) as c:
     check("código caducado -> rechazado", "no es válido o ya caducó" in texto_de(rows))
     d = SessionLocal(); codigo = vinculo.generar_codigo(d, d.get(User, TB)); d.close()
     antes = ultimo_id()
-    post_webhook(c, cuerpo_de(mensaje("5219981234567", codigo)))
+    # Fuera del rango reservado, pero de ficción (Ofcom +44 7700 900xxx): no es
+    # una línea real de nadie (N3 de QA).
+    post_webhook(c, cuerpo_de(mensaje("447700900123", codigo)))
     d = SessionLocal()
     check("teléfono fuera del rango de prueba no se vincula en simulación",
           d.query(WhatsAppLink).filter(WhatsAppLink.user_id == TB).count() == 0)
@@ -546,12 +549,12 @@ with TestClient(app) as c:
 
     print("\n== 16. Tipos no soportados, baja y personas inactivas ==")
     rows = escribir(c, 3, tipo="audio")
-    check("nota de voz -> pide texto, foto o PDF", "texto, fotos y PDF" in texto_de(rows))
-    # Un documento ya se atiende (expediente compartido); uno que no es PDF,
-    # JPG ni PNG recibe su propio rechazo. El flujo completo: test_documentos.
+    check("nota de voz -> pide texto", "solo puedo leer texto" in texto_de(rows))
+    # D-037: ningún documento se recibe por WhatsApp; se dice dónde subirlo.
+    # El detalle (enlace, nada en disco ni en la base): sección D-037 abajo.
     rows = escribir(c, 3, tipo="document")
-    check("documento sin tipo admitido -> solo PDF, JPG o PNG",
-          "Solo puedo guardar PDF, JPG o PNG" in texto_de(rows))
+    check("documento -> se sube en la plataforma, no aquí",
+          "no recibo documentos" in texto_de(rows) and "Documentos" in texto_de(rows))
     d = SessionLocal(); d.get(User, TC).is_active = False; d.commit(); d.close()
     rows = escribir(c, 5, "hola")
     check("usuario dado de baja: misma respuesta que un desconocido",
@@ -679,21 +682,21 @@ with TestClient(app) as c:
     t = tok(cad, f"/admin/whatsapp/simulador?tel={e164(3)}")
     r = cad.post("/admin/whatsapp/simulador", data={"tel": e164(3), "tipo": "foto", "texto": "",
                  "csrf_token": t}, files={"foto": ("f.jpg", jpeg_con_gps(400, 300), "image/jpeg")})
-    # Desde el expediente compartido, una foto en el menú pregunta qué es.
-    check("subir foto en el simulador",
-          r.status_code == 200 and "¿Qué hago con ella?" in r.text
-          and 'name="boton_id" value="d_guardar"' in r.text
-          and 'name="boton_id" value="d_reportar"' in r.text)
+    # D-037: una foto en el menú no se guarda; se ofrece empezar un reporte.
+    check("subir foto en el simulador: no se guarda, ofrece reportar",
+          r.status_code == 200 and "No guardé tu foto" in r.text
+          and 'name="boton_id" value="t_reportar"' in r.text
+          and 'value="d_guardar"' not in r.text)
     t = tok(cad, f"/admin/whatsapp/simulador?tel={e164(3)}")
     r = cad.post("/admin/whatsapp/simulador", data={"tel": e164(3), "tipo": "boton",
-                 "boton_id": "d_reportar", "boton_titulo": "Reportar problema", "csrf_token": t})
-    check("la foto elegida como problema arranca el reporte",
-          r.status_code == 200 and "Recibí la foto. Ahora cuéntame" in r.text)
+                 "boton_id": "t_reportar", "boton_titulo": "Reportar problema", "csrf_token": t})
+    check("«Reportar problema» después de la foto arranca el reporte",
+          r.status_code == 200 and "Cuéntame qué pasa" in r.text)
     t = tok(cad, f"/admin/whatsapp/simulador?tel={e164(3)}")
     cad.post("/admin/whatsapp/simulador", data={"tel": e164(3), "tipo": "texto",
              "texto": "cancelar", "csrf_token": t})
     t = tok(cad, "/admin/whatsapp/simulador")
-    r = cad.post("/admin/whatsapp/simulador", data={"tel": "+52 998 123 4567", "tipo": "texto",
+    r = cad.post("/admin/whatsapp/simulador", data={"tel": "+44 7700 900456", "tipo": "texto",
                  "texto": "hola", "csrf_token": t})
     check("teléfono real rechazado en el simulador", "teléfono de prueba" in r.text)
     t = tok(cad, "/admin/whatsapp/simulador")
@@ -979,8 +982,440 @@ with TestClient(app) as c:
     os.environ["WHATSAPP_MOCK_ALLOW_AI"] = "true"
     check("I1: solo el valor exacto 1 lo enciende", not ia_permitida_en_modo())
     os.environ.pop("WHATSAPP_MOCK_ALLOW_AI", None); os.environ.pop("ANTHROPIC_API_KEY", None)
+
+    # ---------------- D-037: solo fotos de tickets, y aviso de privacidad ----------------
+    print("\n== D-037 a. Un documento por WhatsApp: enlace, y nada en disco ni en la base ==")
+    from app.models import SharedDocument
+    from app.whatsapp.bot import T_AVISO_PRIVACIDAD
+    DESCARGAS = {"n": 0}
+    _descargar_real = cliente.descargar_media
+    def _descarga_espia(*a_, **k):
+        DESCARGAS["n"] += 1
+        return _descargar_real(*a_, **k)
+    cliente.descargar_media = _descarga_espia
+    espera = os.path.join(os.environ["UPLOAD_DIR"], "whatsapp-pendientes")
+    def archivos_en_disco():
+        raiz = os.environ["UPLOAD_DIR"]
+        return sorted(os.path.relpath(os.path.join(r, f), raiz)
+                      for r, _ds, fs in os.walk(raiz) for f in fs)
+    def n_shared():
+        d = SessionLocal(); n = d.query(SharedDocument).count(); d.close(); return n
+    def doc_msg(frm, mime="application/pdf", nombre="contrato.pdf"):
+        media = cliente.registrar_media_simulada(b"%PDF-1.4\n%prueba\n%%EOF\n", mime)
+        return {"from": frm, "id": f"wamid.d037.{uuid.uuid4().hex}", "timestamp": "1700000000",
+                "type": "document", "document": {"id": media, "mime_type": mime,
+                                                  "filename": nombre, "caption": ""}}
+    def escribir_msg(msg):
+        antes = ultimo_id()
+        assert post_webhook(c, cuerpo_de(msg)).status_code == 200
+        return salientes("+" + msg["from"], antes)
+    escribir(c, 3, "cancelar")
+    os.environ["PUBLIC_BASE_URL"] = ""
+    disco_antes, docs_antes = archivos_en_disco(), n_shared()
+    rows = escribir_msg(doc_msg(tel(3)))
+    tx = texto_de(rows)
+    check("D-037: PDF del inquilino -> dice que se sube en la plataforma",
+          "no recibo documentos" in tx and "no guardé el archivo" in tx, f"({tx[:120]!r})")
+    check("D-037: sin URL pública, la ruta en palabras",
+          "entra a la plataforma → Documentos" in tx)
+    check("D-037: el archivo ni se descarga", DESCARGAS["n"] == 0)
+    check("D-037: nada nuevo en disco", archivos_en_disco() == disco_antes)
+    check("D-037: nada en la base (ni expediente ni espera)",
+          n_shared() == docs_antes and estado_de(3) == "menu")
+    d = SessionLocal()
+    entrada = (d.query(WhatsAppMessage).filter(WhatsAppMessage.direction == "in",
+               WhatsAppMessage.phone_e164 == e164(3)).order_by(WhatsAppMessage.id.desc()).first())
+    check("D-037: la bitácora lo marca como rechazado, sin nombre de archivo",
+          entrada.status == "documento_rechazado" and "contrato.pdf" not in (entrada.body or "")
+          and "contrato.pdf" not in (entrada.meta or ""))
+    d.close()
+    check("D-037: y ofrece el menú", "t_reportar" in (rows[-1].meta or ""))
+    os.environ["PUBLIC_BASE_URL"] = "https://plataforma.example.com/"
+    rows = escribir_msg(doc_msg(tel(3), "application/msword", "contrato.docx"))
+    check("D-037: con URL pública, el enlace completo del inquilino",
+          "https://plataforma.example.com/inquilino/documentos" in texto_de(rows))
+    rows = escribir_msg(doc_msg(tel(1)))
+    check("D-037: al propietario, su propia página de documentos",
+          "https://plataforma.example.com/owner/documentos" in texto_de(rows)
+          and "tu inquilino" in texto_de(rows))
+    rows = escribir(c, 1, imagen=cliente.registrar_media_simulada(jpeg_con_gps(300, 200)))
+    check("D-037: una foto del propietario tampoco se guarda",
+          "no recibo documentos" in texto_de(rows) and DESCARGAS["n"] == 0)
+    os.environ["PUBLIC_BASE_URL"] = "javascript:alert(1)"
+    rows = escribir_msg(doc_msg(tel(3)))
+    check("D-037: una URL pública que no es http(s) no se usa",
+          "javascript" not in texto_de(rows) and "entra a la plataforma" in texto_de(rows))
+    os.environ["PUBLIC_BASE_URL"] = ""
+    # Dentro de un reporte: el reporte sigue; el PDF no entra.
+    escribir(c, 3, boton="t_reportar")
+    escribir(c, 3, "El contacto de la recámara no sirve")
+    rows = escribir_msg(doc_msg(tel(3)))
+    check("D-037: PDF a media pregunta -> enlace y el reporte sigue donde iba",
+          "no recibo documentos" in texto_de(rows) and "Seguimos con tu reporte" in texto_de(rows)
+          and estado_de(3) == "r_donde")
+    check("D-037: tampoco se descargó ni se guardó", DESCARGAS["n"] == 0 and n_shared() == docs_antes)
+    escribir(c, 3, "cancelar")
+
+    print("\n== D-037 b. Una foto fuera de un reporte no se guarda ==")
+    disco_antes = archivos_en_disco()
+    d = SessionLocal(); n_fotos = d.query(TicketPhoto).count(); n_tk = d.query(MaintenanceTicket).count(); d.close()
+    rows = escribir(c, 3, imagen=cliente.registrar_media_simulada(jpeg_con_gps(300, 200)))
+    tx = texto_de(rows)
+    check("D-037: foto en el menú -> no guardada, ofrece reportar y da el enlace",
+          "No guardé tu foto" in tx and "Reportar problema" in tx and "Documentos" in tx)
+    check("D-037: botón «Reportar problema»", '"t_reportar"' in (rows[-1].meta or ""))
+    check("D-037: ni descargada ni en disco", DESCARGAS["n"] == 0 and archivos_en_disco() == disco_antes
+          and (not os.path.isdir(espera) or os.listdir(espera) == []))
+    d = SessionLocal()
+    check("D-037: ni ticket ni foto de ticket",
+          d.query(TicketPhoto).count() == n_fotos and d.query(MaintenanceTicket).count() == n_tk)
+    d.close()
+    check("D-037: la conversación queda en el menú", estado_de(3) == "menu")
+    escribir(c, 3, boton="t_mensaje")
+    rows = escribir(c, 3, imagen=cliente.registrar_media_simulada(jpeg_con_gps(300, 200)))
+    check("D-037: foto al escribir al propietario -> tampoco se guarda",
+          "No guardé la foto" in texto_de(rows) and DESCARGAS["n"] == 0)
+    escribir(c, 3, "cancelar")
+    # Dentro de un reporte las fotos SÍ se reciben, como siempre.
+    escribir(c, 3, boton="t_reportar")
+    escribir(c, 3, "Se rompió la manija de la puerta")
+    escribir(c, 3, "Entrada")
+    rows = escribir(c, 3, imagen=cliente.registrar_media_simulada(jpeg_con_gps(300, 200)))
+    check("D-037: dentro de un reporte la foto sí se recibe",
+          "Foto recibida (1/" in texto_de(rows) and DESCARGAS["n"] == 1)
+    escribir(c, 3, "cancelar")
+    check("D-037: cancelar el reporte borra la foto en espera",
+          not os.path.isdir(espera) or os.listdir(espera) == [])
+    # Un botón «Guardar documento» de un mensaje anterior a D-037.
+    rows = escribir(c, 1, boton="d_confirmar")
+    check("D-037: botón viejo del flujo de documentos -> ya no vigente",
+          "ya no está vigente" in texto_de(rows))
+    # Una conversación que se quedó a medio guardar un documento el día del cambio.
+    viejo = os.path.join(espera, "legado.doc-pdf")
+    os.makedirs(espera, exist_ok=True)
+    with open(viejo, "wb") as fh: fh.write(b"%PDF")
+    d = SessionLocal()
+    cv = d.query(WhatsAppConversation).filter(WhatsAppConversation.phone_e164 == e164(3)).first()
+    cv.state = "d_categoria"; cv.data = json.dumps({"archivo": "legado.doc-pdf"})
+    cv.updated_at = datetime.now(timezone.utc).replace(tzinfo=None); d.commit(); d.close()
+    rows = escribir(c, 3, "hola")
+    check("D-037: conversación heredada en un estado retirado -> menú y archivo borrado",
+          estado_de(3) == "menu" and not os.path.exists(viejo) and "¿En qué te ayudo?" in texto_de(rows))
+
+    print("\n== D-037 c. Aviso de privacidad: antes del primer archivo, una sola vez ==")
+    def vinc(uid):
+        d = SessionLocal()
+        v = (d.query(WhatsAppLink).filter(WhatsAppLink.user_id == uid,
+                                          WhatsAppLink.revoked_at.is_(None)).first())
+        d.expunge_all(); d.close(); return v
+    check("D-037: texto corto, con conservación, borrado y enlace al aviso",
+          len(T_AVISO_PRIVACIDAD) < 400 and "5 años" in T_AVISO_PRIVACIDAD
+          and "borremos" in T_AVISO_PRIVACIDAD and "aurahomes.com.mx/es/aviso-de-privacidad" in T_AVISO_PRIVACIDAD)
+    check("D-037: la inquilina vinculada en esta suite ya lo vio al vincularse",
+          vinc(TA).privacy_notice_shown_at is not None)
+    d = SessionLocal()
+    tf = User(name="Fer Nueva", email="tf@example.com", account_id=None,
+              password_hash=hash_password("Pass123456!"), role=RoleEnum.tenant)
+    d.add(tf); d.commit(); TF = tf.id
+    d.add(Lease(property_id=PA, tenant_id=TF, status=LeaseStatusEnum.active)); d.commit(); d.close()
+    rows = vincular(c, TF, 11)
+    conf = a(rows, e164(11))
+    check("D-037: la confirmación del vínculo lleva el aviso", len(conf) == 1
+          and "quedó vinculado" in conf[0].body and T_AVISO_PRIVACIDAD in conf[0].body)
+    check("D-037: el mensaje con aviso cabe en el límite de Meta (botones <=1024)",
+          len(conf[0].body) <= cliente.MAX_CUERPO_BOTONES)
+    check("D-037: queda anotado cuándo se mostró", vinc(TF).privacy_notice_shown_at is not None)
+    rows = escribir(c, 11, boton="t_reportar")
+    check("D-037: ya visto -> no se repite al pedir fotos", T_AVISO_PRIVACIDAD not in texto_de(rows))
+    escribir(c, 11, "cancelar")
+    rows = vincular(c, TF, 11)
+    check("D-037: «ya estaba vinculado» no lo repite", T_AVISO_PRIVACIDAD not in texto_de(rows))
+    # Vínculo previo a D-037: nunca lo vio.
+    d = SessionLocal()
+    v = d.query(WhatsAppLink).filter(WhatsAppLink.user_id == TF, WhatsAppLink.revoked_at.is_(None)).first()
+    v.privacy_notice_shown_at = None; d.commit(); d.close()
+    rows = escribir(c, 11, "hola")
+    check("D-037: el menú no lo muestra (aún no se piden fotos)", T_AVISO_PRIVACIDAD not in texto_de(rows))
+    rows = escribir(c, 11, boton="t_reportar")
+    tx = texto_de(a(rows, e164(11)))
+    check("D-037: vínculo viejo -> el aviso sale al empezar el reporte, ANTES de la pregunta",
+          T_AVISO_PRIVACIDAD in tx and tx.index(T_AVISO_PRIVACIDAD) < tx.index("Cuéntame qué pasa"))
+    check("D-037: y queda anotado", vinc(TF).privacy_notice_shown_at is not None)
+    escribir(c, 11, "Gotea el techo del baño")
+    rows = escribir(c, 11, "Baño")
+    check("D-037: la petición de fotos ya no lo repite",
+          "LISTO" in texto_de(rows) and T_AVISO_PRIVACIDAD not in texto_de(rows))
+    escribir(c, 11, "cancelar")
+    d = SessionLocal()
+    n_avisos = sum(1 for m in d.query(WhatsAppMessage).filter(WhatsAppMessage.phone_e164 == e164(11),
+                   WhatsAppMessage.direction == "out").all() if T_AVISO_PRIVACIDAD in (m.body or ""))
+    d.close()
+    check("D-037: en total se mostró dos veces: al vincular y tras borrarlo a propósito", n_avisos == 2)
+    # Conversación a media foto de un vínculo viejo (reporte empezado antes del cambio).
+    d = SessionLocal()
+    v = d.query(WhatsAppLink).filter(WhatsAppLink.user_id == TF, WhatsAppLink.revoked_at.is_(None)).first()
+    v.privacy_notice_shown_at = None
+    cv = d.query(WhatsAppConversation).filter(WhatsAppConversation.phone_e164 == e164(11)).first()
+    cv.state = "r_fotos"; cv.data = json.dumps({"lease_id": None, "fotos": [], "descripcion": "x"})
+    cv.updated_at = datetime.now(timezone.utc).replace(tzinfo=None); d.commit(); d.close()
+    rows = escribir(c, 11, imagen=cliente.registrar_media_simulada(jpeg_con_gps(300, 200)))
+    check("D-037: foto en un reporte ya empezado sin aviso -> el aviso va en la respuesta",
+          T_AVISO_PRIVACIDAD in texto_de(rows) and "Foto recibida" in texto_de(rows))
+    escribir(c, 11, "cancelar")
+    check("D-037: el propietario no recibe el aviso al vincularse (no manda fotos)",
+          vinc(OA).privacy_notice_shown_at is None)
+
+    print("\n== D-037 d. La emergencia no espera al aviso ==")
+    d = SessionLocal()
+    v = d.query(WhatsAppLink).filter(WhatsAppLink.user_id == TF, WhatsAppLink.revoked_at.is_(None)).first()
+    v.privacy_notice_shown_at = None; d.commit(); d.close()
+    rows = escribir(c, 11, "Huele mucho a gas en la cocina")
+    mios = a(rows, e164(11))
+    pasos = [r for r in mios if "911" in (r.body or "")]
+    aviso = [r for r in mios if T_AVISO_PRIVACIDAD in (r.body or "")]
+    em = [r for r in rows if r.kind == "aviso_emergencia"]
+    tk_em = ultimo_ticket()
+    check("D-037: emergencia -> ticket creado igual", tk_em.priority.value == "emergencia"
+          and tk_em.reported_by_user_id == TF)
+    check("D-037: los pasos de seguridad salen primero y SIN el aviso",
+          pasos and T_AVISO_PRIVACIDAD not in pasos[0].body and mios[0].id == pasos[0].id)
+    check("D-037: el propietario fue avisado", len(em) == 1)
+    check("D-037: el aviso de privacidad sale después del folio, en mensaje aparte",
+          len(aviso) == 1 and aviso[0].id > pasos[-1].id and aviso[0].kind == "aviso_privacidad"
+          and tk_em.public_ref in texto_de([r for r in mios if r.id < aviso[0].id]))
+    rows = escribir(c, 11, imagen=cliente.registrar_media_simulada(jpeg_con_gps(300, 200)))
+    d = SessionLocal()
+    check("D-037: fotos tras la emergencia siguen entrando al ticket",
+          d.query(TicketPhoto).filter(TicketPhoto.ticket_id == tk_em.id).count() == 1
+          and T_AVISO_PRIVACIDAD not in texto_de(rows))
+    d.close()
+    escribir(c, 11, "LISTO")
+    cliente.descargar_media = _descargar_real
+
+    print("\n== D-037 e. B4: el aviso se anota como mostrado solo si salió ==")
+    check("fue_enviado: «enviado» y «simulado» sí; «error» y «canal_apagado» no",
+          cliente.fue_enviado(WhatsAppMessage(status="enviado"))
+          and cliente.fue_enviado(WhatsAppMessage(status="simulado"))
+          and not cliente.fue_enviado(WhatsAppMessage(status="error"))
+          and not cliente.fue_enviado(WhatsAppMessage(status="canal_apagado"))
+          and not cliente.fue_enviado(None))
+    d = SessionLocal()
+    v = d.query(WhatsAppLink).filter(WhatsAppLink.user_id == TF, WhatsAppLink.revoked_at.is_(None)).first()
+    v.privacy_notice_shown_at = None; d.commit(); d.close()
+    _is_mock_real = cliente.is_mock
+    cliente.is_mock = lambda: False  # el envío no sale: canal apagado (sin credenciales)
+    try:
+        rows = escribir(c, 11, boton="t_reportar")
+    finally:
+        cliente.is_mock = _is_mock_real
+    mios = a(rows, e164(11))
+    check("B4: envío que no sale (canal apagado) -> el aviso NO queda anotado",
+          mios and all(r.status == "canal_apagado" for r in mios)
+          and vinc(TF).privacy_notice_shown_at is None)
+    escribir(c, 11, "cancelar")
+    rows = escribir(c, 11, boton="t_reportar")
+    check("B4: en el siguiente envío que sí sale, el aviso se muestra y se anota",
+          T_AVISO_PRIVACIDAD in texto_de(a(rows, e164(11)))
+          and vinc(TF).privacy_notice_shown_at is not None)
+    escribir(c, 11, "cancelar")
+    # Emergencia: el aviso aparte tampoco se anota si no sale.
+    d = SessionLocal()
+    v = d.query(WhatsAppLink).filter(WhatsAppLink.user_id == TF, WhatsAppLink.revoked_at.is_(None)).first()
+    v.privacy_notice_shown_at = None; d.commit(); d.close()
+    cliente.is_mock = lambda: False
+    try:
+        escribir(c, 11, "Huele mucho a gas otra vez en la cocina")
+    finally:
+        cliente.is_mock = _is_mock_real
+    check("B4: emergencia con envío que no sale -> el aviso aparte NO queda anotado",
+          vinc(TF).privacy_notice_shown_at is None)
+    escribir(c, 11, "LISTO")
+    check("I3: el aviso ya no habla de «documentos de menores»; pide no mandar fotos de personas",
+          "menores" not in T_AVISO_PRIVACIDAD and "No mandes fotos de personas." in T_AVISO_PRIVACIDAD)
+
     check("ninguna llamada de red tras las regresiones",
           LLAMADAS_RED == {"enviar": 0, "descargar": 0}, f"({LLAMADAS_RED})")
+
+    print("\n== Modo de prueba con teléfonos reales (CEO, 2026-12-08) ==")
+    # N3 de QA: los «teléfonos reales» de estas pruebas son del rango reservado
+    # +52 555 01XX XXXX, que el modo acepta si están en la lista. Nunca uno real.
+    REAL1, REAL2 = "+5255501000201", "+5255501000202"
+    WA1_CON_1 = "52155501000201"         # como lo manda Meta, con el «1» de México
+    ENV_MP = ("WHATSAPP_MODO_PRUEBA", "WHATSAPP_PRUEBA_NUMEROS", "WHATSAPP_PHONE_NUMBER_ID",
+              "WHATSAPP_TOKEN", "DATA_MODE")
+    _env_antes = {k: os.environ.get(k) for k in ENV_MP}
+    def _env_mp(**vals):
+        for k, v in vals.items():
+            if v is None: os.environ.pop(k, None)
+            else: os.environ[k] = v
+    ENVIADOS, BAJADOS = [], []
+    def _doble_envio(payload):
+        ENVIADOS.append(payload); return f"wamid.real.{uuid.uuid4().hex}"
+    def _doble_descarga(media_id, max_bytes):
+        BAJADOS.append(media_id); return jpeg_con_gps(300, 200), "image/jpeg"
+    def _enviar(tel_e164, texto):
+        d = SessionLocal(); f = cliente.enviar_texto(d, tel_e164, texto)
+        d.refresh(f); d.expunge(f); d.close(); return f
+    def _salientes_de(tel_e164, desde):
+        d = SessionLocal()
+        r = d.query(WhatsAppMessage).filter(WhatsAppMessage.id > desde,
+                                            WhatsAppMessage.phone_e164 == tel_e164).all()
+        d.expunge_all(); d.close(); return r
+    try:
+        # 1) Credenciales puestas pero SIN modo: nada sale.
+        _env_mp(WHATSAPP_PHONE_NUMBER_ID="123", WHATSAPP_TOKEN="tkn",
+                WHATSAPP_PRUEBA_NUMEROS=REAL1, WHATSAPP_MODO_PRUEBA=None)
+        f = _enviar(REAL1, "sin modo")
+        check("modo prueba: apagado por omisión -> ni a un número de la lista sale nada",
+              f.status == "simulado" and not cliente.modo_prueba_activo()
+              and LLAMADAS_RED["enviar"] == 0)
+        # Falta alguna condición -> sigue apagado.
+        _env_mp(WHATSAPP_MODO_PRUEBA="1", WHATSAPP_PRUEBA_NUMEROS="")
+        sin_lista = cliente.modo_prueba_activo()
+        _env_mp(WHATSAPP_PRUEBA_NUMEROS=REAL1, WHATSAPP_TOKEN="")
+        sin_cred = cliente.modo_prueba_activo()
+        _env_mp(WHATSAPP_TOKEN="tkn")
+        check("modo prueba: sin lista o sin credenciales no se activa",
+              sin_lista is False and sin_cred is False and cliente.modo_prueba_activo())
+        # N1: pedido pero incompleto -> apagado, con la causa exacta (sin números).
+        import logging as _logging
+        class _Captura(_logging.Handler):
+            def __init__(self): super().__init__(); self.registros = []
+            def emit(self, rec): self.registros.append((rec.levelno, rec.getMessage()))
+        def _causa(**vals):
+            viejos = {k: os.environ.get(k) for k in vals}
+            _env_mp(**vals); r = cliente.estado_modo_prueba(); _env_mp(**viejos); return r
+        sin_secreto = _causa(WHATSAPP_APP_SECRET="")
+        vacia = _causa(WHATSAPP_PRUEBA_NUMEROS="")
+        punto_y_coma = _causa(WHATSAPP_PRUEBA_NUMEROS=f"{REAL1};{REAL2}")
+        con_espacios = _causa(WHATSAPP_PRUEBA_NUMEROS=f"{REAL1} {REAL2}")
+        parcial = _causa(WHATSAPP_PRUEBA_NUMEROS=f"{REAL1}, abc")
+        sin_token = _causa(WHATSAPP_TOKEN="")
+        check("N1: falta WHATSAPP_APP_SECRET -> inactivo y lo dice",
+              sin_secreto[0] is False and "WHATSAPP_APP_SECRET" in sin_secreto[1])
+        check("N1: falta el token -> inactivo y lo dice",
+              sin_token[0] is False and "WHATSAPP_TOKEN" in sin_token[1])
+        check("N1: lista vacía -> inactivo y lo dice",
+              vacia[0] is False and "vacía" in vacia[1])
+        check("N1: lista separada por «;» o espacios -> inactivo, «separados por comas»",
+              punto_y_coma[0] is False and con_espacios[0] is False
+              and "comas" in punto_y_coma[1] and "comas" in con_espacios[1])
+        check("N1: una entrada inválida entre válidas -> activo, pero avisa",
+              parcial[0] is True and "1 entrada(s) inválida(s)" in parcial[1])
+        check("N1: el motivo nunca incluye los números",
+              all("55501000" not in m for _a, m in (sin_secreto, vacia, punto_y_coma, parcial)))
+        cap = _Captura(); _logging.getLogger("aura.whatsapp").addHandler(cap)
+        viejos_n1 = {"WHATSAPP_APP_SECRET": os.environ.get("WHATSAPP_APP_SECRET")}
+        _env_mp(WHATSAPP_APP_SECRET="")
+        try:
+            with TestClient(app):
+                pass
+        finally:
+            _env_mp(**viejos_n1); _logging.getLogger("aura.whatsapp").removeHandler(cap)
+        avisos = [m for lvl, m in cap.registros if lvl == _logging.WARNING and "MODO_PRUEBA" in m]
+        check("N1: el arranque avisa con WARNING y la causa exacta",
+              avisos and "NO está activo" in avisos[0] and "WHATSAPP_APP_SECRET" in avisos[0]
+              and "55501000" not in avisos[0], f"({cap.registros})")
+        html = cad.get("/admin/whatsapp/simulador").text
+        check("N1: el simulador muestra que el modo está activo",
+              "Modo de prueba con teléfonos reales" in html and "ACTIVO con 1 número" in html
+              and "55501000201" not in html.split("Modo de prueba con teléfonos reales")[1][:300])
+        _env_mp(WHATSAPP_APP_SECRET="")
+        html = cad.get("/admin/whatsapp/simulador").text
+        _env_mp(**viejos_n1)
+        check("N1: el simulador dice por qué no está activo",
+              "inactivo: falta WHATSAPP_APP_SECRET" in html)
+        check("N3: el formato con «1» también vale en el rango reservado",
+              cliente.normalizar_telefono(WA1_CON_1) == REAL1
+              and cliente.normalizar_telefono("+52 1 555 0100 0201") == REAL1)
+        # 2) Formatos de México: con y sin el «1».
+        _env_mp(WHATSAPP_PRUEBA_NUMEROS=f"+52 1 555 0100 0201 , {REAL2}")
+        check("modo prueba: la lista acepta 521… y 52… y coinciden entre sí",
+              cliente.es_numero_prueba(REAL1) and cliente.es_numero_prueba(WA1_CON_1)
+              and cliente.es_numero_prueba("5255501000201") and cliente.es_numero_prueba(REAL2)
+              and not cliente.es_numero_prueba("+5255501000203")
+              and cliente.numeros_prueba() == frozenset({REAL1, REAL2}))
+        _env_mp(WHATSAPP_PRUEBA_NUMEROS=REAL1)
+        # 3) Con modo: solo sale a la lista.
+        cliente._transporte_live = _doble_envio
+        f1 = _enviar(REAL1, "hola de verdad")
+        f2 = _enviar(REAL2, "a uno fuera de la lista")
+        f3 = _enviar(e164(3), "al rango reservado")
+        check("modo prueba: a un número de la lista sale de verdad y se registra",
+              f1.status == "enviado" and f1.wa_message_id.startswith("wamid.real.")
+              and len(ENVIADOS) == 1 and ENVIADOS[0]["to"] == "5255501000201"
+              and f1.body == "hola de verdad")
+        check("modo prueba: a cualquier otro número no sale nada (simulado)",
+              f2.status == "simulado" and f3.status == "simulado" and len(ENVIADOS) == 1)
+        # 4) Entrantes: fuera de la lista se ignoran sin procesar.
+        antes = ultimo_id()
+        r = post_webhook(c, cuerpo_de(mensaje("52155501000202", "hola, soy otro")))
+        r2 = post_webhook(c, cuerpo_de(mensaje(tel(3), "hola desde el rango reservado")))
+        d = SessionLocal()
+        nuevos = d.query(WhatsAppMessage).filter(WhatsAppMessage.id > antes).count(); d.close()
+        check("modo prueba: webhook de números fuera de la lista -> 200 y nada procesado",
+              r.status_code == 200 and r2.status_code == 200 and nuevos == 0
+              and len(ENVIADOS) == 1)
+        r = post_webhook(c, cuerpo_de(mensaje(WA1_CON_1, "hola")), firma=False)
+        check("modo prueba: la firma se sigue exigiendo (sin firma -> 401)", r.status_code == 401)
+        antes = ultimo_id()
+        post_webhook(c, cuerpo_de(mensaje(WA1_CON_1, "hola")))
+        rows = _salientes_de(REAL1, antes)
+        entrantes = [x for x in rows if x.direction == "in"]
+        salientes = [x for x in rows if x.direction == "out"]
+        check("modo prueba: entrante de la lista (llega como 521…) se procesa y la respuesta sale",
+              len(entrantes) == 1 and salientes and all(x.status == "enviado" for x in salientes)
+              and all(p["to"] == "5255501000201" for p in ENVIADOS))
+        # Vincular un teléfono de la lista (en simulación solo se podía el rango reservado).
+        d = SessionLocal()
+        tr = User(name="Rita Real", email="rita.real@example.com", account_id=None,
+                  password_hash=hash_password("Pass123456!"), role=RoleEnum.tenant)
+        d.add(tr); d.commit(); TRR = tr.id
+        d.add(Lease(property_id=PA, tenant_id=TRR, status=LeaseStatusEnum.active)); d.commit()
+        codigo = vinculo.generar_codigo(d, d.get(User, TRR)); d.close()
+        post_webhook(c, cuerpo_de(mensaje(WA1_CON_1, f"Hola {codigo}")))
+        check("modo prueba: un número de la lista se puede vincular", vinc(TRR) is not None
+              and vinc(TRR).phone_e164 == REAL1)
+        # 5) Descarga real solo para remitentes de la lista.
+        cliente._descarga_live = _doble_descarga
+        datos, _m = cliente.descargar_media("media-real-1", telefono=REAL1)
+        try:
+            cliente.descargar_media("media-real-2", telefono=REAL2); fuera = False
+        except cliente.MediaNoDisponible:
+            fuera = True
+        try:
+            cliente.descargar_media("media-real-3"); sin_tel = False
+        except cliente.MediaNoDisponible:
+            sin_tel = True
+        check("modo prueba: descarga real solo para la lista",
+              datos and BAJADOS == ["media-real-1"] and fuera and sin_tel)
+        sim = cliente.registrar_media_simulada(jpeg_con_gps(300, 200))
+        check("modo prueba: las fotos del simulador siguen funcionando",
+              cliente.descargar_media(sim, telefono=REAL1)[0] and BAJADOS == ["media-real-1"])
+        check("modo prueba: la IA sigue apagada salvo WHATSAPP_MOCK_ALLOW_AI",
+              bot.ia_permitida_en_modo() is False)
+        # 6) En live el modo no habilita nada: la app no arranca.
+        _env_mp(DATA_MODE="live")
+        activo_live = cliente.modo_prueba_activo()
+        try:
+            cliente.validar_modo_prueba_al_arrancar(); arranca = True
+        except RuntimeError:
+            arranca = False
+        _env_mp(DATA_MODE="mock")
+        check("modo prueba: en live no se activa y el arranque se niega",
+              activo_live is False and arranca is False)
+        _env_mp(WHATSAPP_MODO_PRUEBA=None)
+        cliente.validar_modo_prueba_al_arrancar()
+        check("modo prueba: sin la variable, el arranque no cambia", True)
+    finally:
+        cliente._transporte_live = _trampa_envio
+        cliente._descarga_live = _trampa_descarga
+        _env_mp(**_env_antes)
+    check("modo prueba: el transporte real nunca se llamó fuera del doble",
+          LLAMADAS_RED == {"enviar": 0, "descargar": 0}, f"({LLAMADAS_RED})")
+    check("modo prueba: ningún número real en el código del modo (solo ficticios en pruebas)",
+          "WHATSAPP_PRUEBA_NUMEROS=\n" in (pathlib.Path(__file__).resolve().parent.parent
+                                           / ".env.example").read_text(encoding="utf-8"))
 
 print(f"\n{'=' * 46}\nRESULTADO: {ok} pasaron, {fail} fallaron")
 sys.exit(1 if fail else 0)

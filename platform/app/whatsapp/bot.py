@@ -22,6 +22,10 @@ lo único que cambia es el transporte de `cliente.py`.
   Anthropic, no solo para Meta.
 - **El interruptor `TENANT_MODULE_ENABLED` apaga también este canal** para
   inquilinos (ni se les atiende ni se les avisa). Los propietarios siguen.
+- **Solo fotos de un reporte (D-037).** Un documento, o una foto que llega
+  fuera de un reporte, no se descarga ni se guarda: se contesta con el enlace
+  a «Documentos» de la plataforma. Antes de la primera foto de cada persona
+  va el aviso corto de privacidad; en una emergencia, después de la seguridad.
 
 ## Desviación consciente de la especificación
 
@@ -44,7 +48,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from sqlalchemy.exc import IntegrityError
 
@@ -83,13 +87,11 @@ R_IA = "r_ia"              # conversación con el asistente
 R_CONFIRMAR = "r_confirmar"
 EMERGENCIA = "emergencia"  # ticket ya creado; lo que llegue se le añade
 M_ESCRIBIR = "m_escribir"  # mensaje al propietario
-# Expediente compartido (MODULO_DOCUMENTOS.md §5)
-D_QUE = "d_que"              # llegó un archivo: ¿guardar, reportar o cancelar?
-D_CASA = "d_casa"            # propietario con varias casas: ¿en cuál?
-D_CATEGORIA = "d_categoria"  # ¿qué tipo de documento es?
-D_CONFIRMAR = "d_confirmar"
 
-ESTADOS_DOC = {D_QUE, D_CASA, D_CATEGORIA, D_CONFIRMAR}
+#: Estados del flujo que guardaba documentos por WhatsApp, retirado por D-037.
+#: Ya no se entra en ellos; solo se reconocen para cerrar limpiamente una
+#: conversación que se quedó a medias en uno el día del cambio.
+ESTADOS_DOC_RETIRADOS = {"d_que", "d_casa", "d_categoria", "d_confirmar"}
 ESTADOS_REPORTE = {R_QUE, R_DONDE, R_FOTOS, R_IA, R_CONFIRMAR, EMERGENCIA}
 
 # Botones. Títulos de 20 caracteres como máximo (límite de Meta): por eso
@@ -101,24 +103,14 @@ B_CREAR = ("r_crear", "Crear ticket")
 B_CANCELAR = ("r_cancelar", "Cancelar")
 B_PENDIENTES = ("o_pendientes", "Pendientes")
 B_AYUDA = ("o_ayuda", "Ayuda")
-# «Guardar en documentos» (la redacción de la especificación) tiene 21
-# caracteres y Meta admite 20: de ahí «Guardar documento».
-B_D_GUARDAR = ("d_guardar", "Guardar documento")
-B_D_REPORTAR = ("d_reportar", "Reportar problema")
-B_D_CONFIRMAR = ("d_confirmar", "Guardar")
 
 MENU_INQUILINO = [B_REPORTAR, B_TICKETS, B_MENSAJE]
 MENU_PROPIETARIO = [B_PENDIENTES, B_AYUDA]
 
-# `document` ya no está aquí: un PDF se ofrece para el expediente. Lo que
-# llegue como documento y no sea PDF, JPG o PNG recibe su propia respuesta.
+# `document` no está aquí: tiene su propia respuesta (D-037, ver
+# `_documento_no_se_recibe`), que dice dónde subirlo.
 TIPOS_NO_SOPORTADOS = {"audio", "voice", "video", "sticker",
                        "location", "contacts", "unsupported"}
-
-#: Lo que se acepta como documento por WhatsApp, según el tipo que declara
-#: Meta. Es solo el primer filtro, para contestar en el acto: lo que decide es
-#: el sniff por bytes de `docstore.validar_expediente`.
-MIMES_DOC = {"application/pdf", "image/jpeg", "image/png"}
 
 FOLIO_RE = re.compile(r"^\s*(TCK-\d{4}-\d{4,})\b[\s:,.-]*(.*)$", re.IGNORECASE | re.DOTALL)
 
@@ -128,14 +120,37 @@ FOLIO_RE = re.compile(r"^\s*(TCK-\d{4}-\d{4,})\b[\s:,.-]*(.*)$", re.IGNORECASE |
 T_GENERICO = ("Hola. Este número es el canal de mantenimiento de Aura Homes para "
               "inquilinos y propietarios registrados. Para usarlo, vincula tu teléfono "
               "desde «Mis datos» en la plataforma.")
-T_NO_SOPORTADO = ("Por ahora solo puedo leer texto, fotos y PDF. ¿Me lo escribes, por favor?")
-T_DOC_TIPO_NO = ("Solo puedo guardar PDF, JPG o PNG. Word, Excel y ZIP quedan fuera a "
-                 "propósito, porque pueden llevar macros.")
-T_DOC_EN_REPORTE = ("Lo puedo guardar en tus documentos al terminar el reporte: mándamelo otra "
-                    "vez cuando terminemos.")
-T_DOC_OCUPADO = ("Termina primero con el archivo anterior, o escribe CANCELAR para "
-                 "dejarlo sin guardar.")
-T_DOC_CANCELADO = "Listo, no guardé nada. ¿Algo más?"
+T_NO_SOPORTADO = ("Por ahora solo puedo leer texto y las fotos de un reporte. ¿Me lo escribes, "
+                  "por favor?")
+
+# --- D-037: WhatsApp solo recibe fotos de tickets ----------------------------
+#
+# Un documento (o una foto que no es de un reporte) NO se guarda ni se deja en
+# espera en disco: se contesta con dónde subirlo. WhatsApp es una puerta de
+# entrada, no un archivo de documentos sensibles.
+
+#: Ruta de «Documentos» de cada rol dentro de la plataforma.
+RUTA_DOCUMENTOS = {"tenant": "/inquilino/documentos", "owner": "/owner/documentos"}
+
+T_DOC_NO_SE_RECIBE = ("Por aquí no recibo documentos y no guardé el archivo. Los documentos van "
+                      "en la plataforma, donde solo los ven tú y {otra}: {donde}")
+T_DOC_EN_REPORTE = "Seguimos con tu reporte: mándame fotos del problema o escribe LISTO."
+T_FOTO_FUERA = ("No guardé tu foto: por aquí solo recibo fotos dentro de un reporte de "
+                "mantenimiento.\n\n"
+                "- Si es un problema en la casa, toca «Reportar problema» y mándamela ahí.\n"
+                "- Si es un documento (un recibo, un contrato), {donde}")
+
+# Aviso corto de privacidad, antes del primer archivo de cada persona (D-037).
+# TEXTO PENDIENTE DE APROBACIÓN del CEO y del abogado: es la base que dio el
+# CEO el 2026-12-08. La dirección del aviso completo es la página real del
+# sitio (`aviso-de-privacidad`), no `/es/privacidad`, que no existe; hoy el
+# dominio está en «Próximamente» (D-035) y esa página no se sirve.
+AVISO_PRIVACIDAD_URL = "aurahomes.com.mx/es/aviso-de-privacidad"
+T_AVISO_PRIVACIDAD = (
+    "Antes de mandar fotos: las usamos solo para atender tu reporte, se guardan 5 años "
+    "después de que termine tu contrato y puedes pedir que las borremos. No mandes fotos "
+    "de personas. Aviso completo: " + AVISO_PRIVACIDAD_URL
+)
 T_ERROR = "Perdón, algo falló de nuestro lado. Inténtalo de nuevo en un momento."
 T_CADUCADA = "Retomamos desde el principio: la conversación anterior se cerró por inactividad."
 T_SIN_ARRENDAMIENTO = ("No encontré un arrendamiento activo a tu nombre. Si crees que es un "
@@ -213,7 +228,6 @@ class Entrada:
     media_id: Optional[str] = None
     contexto_id: Optional[str] = None
     mime: str = ""
-    nombre_archivo: str = ""
 
     @classmethod
     def de_meta(cls, msg: dict, telefono: str) -> "Entrada":
@@ -238,11 +252,10 @@ class Entrada:
             e.texto = img.get("caption") or ""
             e.mime = str(img.get("mime_type") or "")
         elif tipo == "document":
+            # Solo se lee lo necesario para contestar: el archivo NO se
+            # descarga (D-037). Ni el id de medio ni el nombre se guardan.
             doc = msg.get("document") or {}
-            e.media_id = doc.get("id")
             e.texto = doc.get("caption") or ""
-            e.mime = str(doc.get("mime_type") or "")
-            e.nombre_archivo = str(doc.get("filename") or "")[:200]
         return e
 
 
@@ -255,28 +268,48 @@ class Turno:
     user: Optional[User] = None
     conv: Optional[WhatsAppConversation] = None
     avisos: List[str] = field(default_factory=list)
+    #: Vínculo activo del teléfono: ahí se anota cuándo vio el aviso de
+    #: privacidad (D-037).
+    vinculo: Optional[object] = None
+    #: El aviso de privacidad tiene que ir en el siguiente mensaje (ver
+    #: `_pedir_aviso_privacidad`). Nunca en uno de seguridad.
+    aviso_privacidad: bool = False
+
+    def _componer(self, t: str, kind: str) -> Tuple[str, bool]:
+        """Texto final y si lleva el aviso de privacidad.
+
+        El aviso NO se anota aquí como mostrado: eso pasa en `_tras_envio`,
+        solo si el mensaje salió (B4). Si el envío falla, el vínculo sigue sin
+        fecha y el aviso se vuelve a pedir en la siguiente ocasión.
+        """
+        partes = list(self.avisos)
+        self.avisos = []
+        con_aviso = False
+        if self.aviso_privacidad and kind != "seguridad":
+            # Antes del texto que pide fotos, no después: «antes de mandar».
+            partes.append(T_AVISO_PRIVACIDAD)
+            self.aviso_privacidad = False
+            con_aviso = True
+        return ("\n\n".join(partes + [t]) if partes else t), con_aviso
+
+    def _tras_envio(self, fila, con_aviso: bool):
+        """B4: el aviso se anota como mostrado solo si el mensaje salió."""
+        if con_aviso and cliente.fue_enviado(fila):
+            vinculo.marcar_aviso_privacidad(self.db, self.vinculo)
+        return fila
 
     # Atajos de envío: todo lo que sale va al teléfono que escribió.
     def texto(self, t: str, **kw):
-        if self.avisos:
-            t = "\n\n".join(self.avisos + [t])
-            self.avisos = []
-        return cliente.enviar_texto(self.db, self.entrada.telefono, t,
-                                    user_id=getattr(self.user, "id", None), **kw)
+        t, con_aviso = self._componer(t, kw.get("kind", ""))
+        return self._tras_envio(
+            cliente.enviar_texto(self.db, self.entrada.telefono, t,
+                                 user_id=getattr(self.user, "id", None), **kw), con_aviso)
 
     def botones(self, t: str, botones, **kw):
-        if self.avisos:
-            t = "\n\n".join(self.avisos + [t])
-            self.avisos = []
-        return cliente.enviar_botones(self.db, self.entrada.telefono, t, botones,
-                                      user_id=getattr(self.user, "id", None), **kw)
-
-    def lista(self, t: str, boton: str, filas, **kw):
-        if self.avisos:
-            t = "\n\n".join(self.avisos + [t])
-            self.avisos = []
-        return cliente.enviar_lista(self.db, self.entrada.telefono, t, boton, filas,
-                                    user_id=getattr(self.user, "id", None), **kw)
+        t, con_aviso = self._componer(t, kw.get("kind", ""))
+        return self._tras_envio(
+            cliente.enviar_botones(self.db, self.entrada.telefono, t, botones,
+                                   user_id=getattr(self.user, "id", None), **kw), con_aviso)
 
     # Estado de la conversación
     @property
@@ -440,6 +473,7 @@ def _atender(t: Turno) -> None:
         t.texto(T_GENERICO, kind="generico")
         return
     t.user = user
+    t.vinculo = v
     t.fila.user_id = user.id
 
     if _norm(e.texto) == "baja" and not e.boton_id:
@@ -478,12 +512,16 @@ def _vincular(t: Turno, codigo: str) -> None:
                      vinculo.TELEFONO_OCUPADO: "codigo_rechazado"}.get(resultado, "vinculado")
     if resultado in (vinculo.OK, vinculo.YA_VINCULADO):
         t.user = user
+        t.vinculo = vinculo.vinculo_activo_de_telefono(t.db, t.entrada.telefono)
         t.fila.user_id = user.id
         _conversacion(t, reiniciar=True)
         saludo = ("Listo, {n}. Tu WhatsApp quedó vinculado a la plataforma."
                   if resultado == vinculo.OK else
                   "Este teléfono ya estaba vinculado a tu cuenta, {n}.").format(n=_nombre_corto(user))
         t.avisos.append(saludo)
+        # D-037: el aviso de privacidad va en la confirmación del vínculo, antes
+        # de que la persona pueda mandar ninguna foto.
+        _pedir_aviso_privacidad(t)
         _menu(t)
         return
     textos = {
@@ -517,7 +555,10 @@ def _conversacion(t: Turno, reiniciar: bool = False) -> None:
     # Caducada por la purga (`purgar_abandonadas`): ya está en el menú y sin
     # archivos, pero la persona igual merece saber por qué no sigue donde iba.
     purgada = conv.state == MENU and bool(t.datos.get(MARCA_CADUCADA))
-    if reiniciar or caducada or purgada or conv.user_id != t.user.id:
+    # Una conversación que se quedó a medio guardar un documento el día de
+    # D-037 vuelve al menú, y lo que tenía apartado se borra.
+    retirada = conv.state in ESTADOS_DOC_RETIRADOS
+    if reiniciar or caducada or purgada or retirada or conv.user_id != t.user.id:
         _descartar_fotos(t.datos)
         conv.user_id = t.user.id
         t.guardar(MENU, {})
@@ -643,21 +684,15 @@ def _propietario(t: Turno) -> None:
     if e.tipo in TIPOS_NO_SOPORTADOS:
         t.texto(T_NO_SOPORTADO, kind="no_soportado")
         return
-    # Expediente compartido: un archivo que llega se ofrece para guardarlo.
-    # El propietario no reporta problemas por aquí, así que no hay más opción.
-    if t.estado in ESTADOS_DOC:
-        orden = e.boton_id or _norm(e.texto)
-        if orden in PALABRAS_CANCELAR or orden == B_CANCELAR[0] or orden in ("menu", "menú",
-                                                                              "inicio"):
-            _cancelar_documento(t)
-        else:
-            _paso_documento(t)
-        return
+    # D-037: el propietario no reporta problemas por aquí, así que ningún
+    # archivo suyo tiene a dónde ir. No se descarga ni se guarda.
     if e.tipo in ("image", "document"):
-        _ofrecer_documento(t)
+        _documento_no_se_recibe(t)
         return
     if e.boton_id and e.boton_id.startswith("d_"):
-        _menu(t, "Esa opción ya no está vigente. Si quieres guardar un archivo, mándamelo otra vez.")
+        # Botón de un mensaje anterior a D-037 («Guardar documento»).
+        _menu(t, "Esa opción ya no está vigente. Los documentos no se reciben por aquí: "
+                 + _donde_documentos(t))
         return
 
     if e.contexto_id and e.texto.strip() and not e.boton_id:
@@ -744,9 +779,6 @@ def _inquilino(t: Turno) -> None:
 
     # Botones y palabras que valen en cualquier punto de la conversación.
     if orden in PALABRAS_CANCELAR or orden == B_CANCELAR[0]:
-        if t.estado in ESTADOS_DOC:
-            _cancelar_documento(t)
-            return
         en_curso = t.estado != MENU
         _descartar_fotos(t.datos)
         t.guardar(MENU, {})
@@ -782,14 +814,16 @@ def _inquilino(t: Turno) -> None:
         return
 
     estado = t.estado
-    if estado in ESTADOS_DOC:
-        _paso_documento(t)
+    if e.tipo == "document":
+        # D-037: ni dentro ni fuera de un reporte se guarda un documento. Un
+        # reporte en curso sigue donde iba.
+        _documento_no_se_recibe(t, en_reporte=estado in ESTADOS_REPORTE)
         return
-    if e.tipo == "document" and estado in ESTADOS_REPORTE:
-        # Las fotos dentro de un reporte siguen yendo al reporte; un PDF no
-        # pinta nada en un ticket y tampoco se pierde en silencio.
-        t.texto(T_DOC_EN_REPORTE, kind="pregunta")
-        return
+    if e.tipo == "image" and estado in ESTADOS_REPORTE:
+        # Una foto dentro de un reporte sí se recibe. Si esta persona nunca
+        # vio el aviso (vinculada antes de D-037 y sin que se le pidieran
+        # fotos todavía), va en la respuesta a esta misma foto.
+        _pedir_aviso_privacidad(t)
 
     if estado == R_QUE:
         _paso_que(t)
@@ -828,16 +862,14 @@ def _desde_menu(t: Turno) -> None:
     """
     e = t.entrada
     if e.tipo == "image":
-        # Una foto puede ser un problema o un documento (un recibo, una INE).
         # Si el pie de foto ya delata una emergencia no se pregunta nada: la
-        # seguridad va antes que el expediente.
+        # seguridad va antes que cualquier aviso, y la foto entra al reporte.
         if _emergencia_en_palabras(e.texto):
             _iniciar_reporte(t)
             return
-        _ofrecer_documento(t)
-        return
-    if e.tipo == "document":
-        _ofrecer_documento(t)
+        # D-037: fuera de un reporte la foto NO se guarda (puede ser una INE
+        # o un recibo). Se ofrece empezar un reporte, donde sí se recibe.
+        _foto_fuera_de_reporte(t)
         return
     if _emergencia_en_palabras(e.texto):
         _iniciar_reporte(t)
@@ -896,8 +928,11 @@ def _iniciar_mensaje(t: Turno) -> None:
 def _paso_mensaje(t: Turno) -> None:
     e = t.entrada
     if e.tipo != "text" or not e.texto.strip():
+        # Una foto aquí no se guarda (D-037): no es parte de un reporte.
+        extra = ("" if e.tipo != "image" else
+                 " No guardé la foto; si es un documento, " + _donde_documentos(t))
         t.texto("Por ahora los mensajes al propietario solo pueden ser de texto. Escríbelo, por "
-                "favor, o escribe CANCELAR.", kind="pregunta")
+                "favor, o escribe CANCELAR." + extra, kind="pregunta")
         return
     lease = _arrendamiento(t)
     owner = owner_of_property(t.db, lease.property_id) if lease else None
@@ -965,9 +1000,11 @@ def purgar_abandonadas(db, forzar: bool = False) -> int:
 
     Sin esto, la caducidad de 30 minutos solo se aplicaba cuando ESE mismo
     teléfono volvía a escribir, y la carpeta de espera solo se purgaba al
-    apartar otro archivo: quien manda su INE y nunca vuelve dejaba la INE en
-    disco para siempre. Corre al arrancar (`main.on_startup`) y, como mucho
-    una vez por minuto, en cada webhook. Nunca lanza: es limpieza, no puede
+    apartar otra foto: quien empezaba un reporte con fotos y nunca volvía las
+    dejaba en disco para siempre. (Desde D-037 solo hay fotos de reportes en
+    espera; `archivo` se sigue leyendo por las conversaciones de antes.)
+    Corre al arrancar (`main.on_startup`) y, como mucho una vez por minuto,
+    en cada webhook. Nunca lanza: es limpieza, no puede
     tumbar la atención de un mensaje.
 
     Borra un archivo en espera si:
@@ -1036,7 +1073,8 @@ def _guardar_foto_en_espera(t: Turno, datos: dict) -> Optional[str]:
     if len(fotos) >= uploads.MAX_PHOTOS_PER_TICKET:
         return f"Ya tengo {uploads.MAX_PHOTOS_PER_TICKET} fotos, que es el máximo por reporte."
     try:
-        crudo, _mime = cliente.descargar_media(t.entrada.media_id or "")
+        crudo, _mime = cliente.descargar_media(t.entrada.media_id or "",
+                                              telefono=t.entrada.telefono)
         limpio, _w, _h = uploads.recodificar_foto(crudo)
     except cliente.MediaNoDisponible:
         return "No pude recibir esa foto. ¿Me la mandas otra vez?"
@@ -1061,11 +1099,12 @@ def _fotos_en_espera(datos: dict) -> List[bytes]:
 
 
 def _descartar_fotos(datos: dict) -> None:
-    """Borra las fotos y el documento en espera.
+    """Borra las fotos en espera de un reporte que no llegó a crearse.
 
-    No son un registro: el ticket o el documento nunca nacieron. Lo llaman
-    cancelar, «menú», la caducidad y el cambio de dueño del teléfono, así que
-    un archivo apartado para el expediente se va por el mismo camino.
+    No son un registro: el ticket nunca nació. Lo llaman cancelar, «menú», la
+    caducidad y el cambio de dueño del teléfono. `archivo` es el documento que
+    apartaba el flujo retirado por D-037: ya no se escribe, pero una
+    conversación que quedó a medias ese día aún puede traerlo.
     """
     nombres = list((datos or {}).get("fotos") or [])
     if (datos or {}).get("archivo"):
@@ -1122,6 +1161,10 @@ def _iniciar_reporte(t: Turno) -> None:
         t.texto(T_SIN_ARRENDAMIENTO, kind="sin_arrendamiento")
         return
     _descartar_fotos(t.datos)
+    # D-037: quien nunca vio el aviso de privacidad lo recibe en la primera
+    # pregunta del reporte, antes de que se le pidan fotos. En una emergencia
+    # va después de los pasos de seguridad y del folio (`_emergencia`).
+    _pedir_aviso_privacidad(t)
     datos = {"lease_id": lease.id, "fotos": []}
     e = t.entrada
     trae_contenido = e.tipo == "image" or (bool(e.texto.strip()) and not e.boton_id
@@ -1369,6 +1412,9 @@ def _emergencia(t: Turno, datos: dict) -> None:
     if ticket is None:
         return
     t.texto(T_EMERGENCIA_REGISTRADA.format(ref=ticket.public_ref), kind="seguridad")
+    # D-037: la emergencia no espera al aviso de privacidad. Si tocaba
+    # mostrarlo, sale ahora, después de la seguridad y del folio.
+    _enviar_aviso_pendiente(t)
 
 
 def _cerrar_emergencia(t: Turno) -> None:
@@ -1402,7 +1448,7 @@ def _paso_emergencia(t: Turno) -> None:
         from fastapi import HTTPException
 
         try:
-            crudo, _mime = cliente.descargar_media(e.media_id or "")
+            crudo, _mime = cliente.descargar_media(e.media_id or "", telefono=t.entrada.telefono)
             meta = uploads.save_ticket_photo_bytes(crudo, ticket.id, uploaded_by_user_id=t.user.id,
                                                    original_name="whatsapp.jpg")
         except cliente.MediaNoDisponible:
@@ -1525,310 +1571,76 @@ def _paso_ia(t: Turno) -> None:
     t.texto(pregunta, kind="pregunta")
 
 
-# --- Expediente compartido (MODULO_DOCUMENTOS.md §5) -------------------------
-#
-# Un archivo que llega con la conversación en el menú se descarga y se valida
-# EN EL ACTO (tamaño y tipo por bytes) y se aparta en la carpeta de espera,
-# igual que las fotos de un reporte: así quien manda un Word de 8 MB lo sabe
-# antes de elegir categoría, y no después de confirmar. Las imágenes se
-# apartan ya sin metadatos (`docstore.validar_expediente`).
-#
-# La casa nunca sale de lo que escriba la persona: del arrendamiento activo
-# del inquilino, o de una casa del propietario elegida de una lista armada con
-# `scoping` y vuelta a comprobar al guardar.
-
-MAX_CASAS_LISTA = 10  # filas de un mensaje de lista de Meta
+# --- D-037: documentos fuera de WhatsApp y aviso de privacidad ---------------
 
 
-def _apartar_archivo(t: Turno):
-    """Descarga, valida y aparta el archivo recibido. `(error, nombre_en_espera)`."""
-    from fastapi import HTTPException
+def _pedir_aviso_privacidad(t: Turno) -> None:
+    """Deja el aviso de privacidad para el siguiente mensaje, si hace falta.
 
-    from .. import docstore
-
-    try:
-        crudo, _mime = cliente.descargar_media(t.entrada.media_id or "",
-                                               max_bytes=docstore.MAX_DOC_BYTES)
-        tipo, limpio = docstore.validar_expediente(crudo)
-    except cliente.MediaNoDisponible:
-        mb = docstore.MAX_DOC_BYTES // (1024 * 1024)
-        return (f"No pude recibir el archivo. Recuerda que el máximo es {mb} MB. "
-                "¿Me lo mandas otra vez?"), None
-    except HTTPException as exc:
-        return f"No puedo guardar ese archivo: {exc.detail}", None
-    _purgar_espera_vieja()
-    nombre = f"{uuid.uuid4().hex}.doc-{tipo}"
-    with open(os.path.join(_carpeta_espera(), nombre), "wb") as fh:
-        fh.write(limpio)
-    return None, nombre
-
-
-def _ofrecer_documento(t: Turno) -> None:
-    """Llegó una foto o un PDF con la conversación en el menú."""
-    e = t.entrada
-    es_foto = e.tipo == "image"
-    inquilino = _rol(t.user) != "owner"
-    if e.tipo == "document" and e.mime.split(";")[0].strip().lower() not in MIMES_DOC:
-        t.texto(T_DOC_TIPO_NO, kind="no_soportado")
-        return
-    if inquilino and _arrendamiento(t) is None:
-        t.guardar(MENU, {})
-        t.texto(T_SIN_ARRENDAMIENTO, kind="sin_arrendamiento")
-        return
-    error, apartado = _apartar_archivo(t)
-    if error:
-        if es_foto and inquilino:
-            # No sirve como documento (un WEBP, por ejemplo), pero puede ser
-            # la foto de un problema: se toma como antes de este módulo.
-            _iniciar_reporte(t)
-            return
-        t.texto(error, kind="pregunta")
-        return
-    datos = {
-        "archivo": apartado,
-        "media_id": e.media_id,
-        "nombre": e.nombre_archivo or ("foto-whatsapp" if es_foto else "documento"),
-        "foto": es_foto,
-        "pie": (e.texto or "")[:1000],
-    }
-    t.guardar(D_QUE, datos)
-    _preguntar_que_hago(t, datos)
-
-
-def _preguntar_que_hago(t: Turno, datos: dict, encabezado: Optional[str] = None) -> None:
-    inquilino = _rol(t.user) != "owner"
-    if datos.get("foto") and inquilino:
-        texto = "Recibí tu foto. ¿Qué hago con ella?"
-        botones = [B_D_GUARDAR, B_D_REPORTAR, B_CANCELAR]
-    else:
-        que = "tu foto" if datos.get("foto") else f"«{datos.get('nombre')}»"
-        texto = f"Recibí {que}. ¿Lo guardo en los documentos de la casa?"
-        botones = [B_D_GUARDAR, B_CANCELAR]
-    if encabezado:
-        texto = f"{encabezado}\n\n{texto}"
-    t.botones(texto, botones, kind="pregunta")
-
-
-def _cancelar_documento(t: Turno) -> None:
-    _descartar_fotos(t.datos)
-    t.guardar(MENU, {})
-    _menu(t, T_DOC_CANCELADO)
-
-
-def _paso_documento(t: Turno) -> None:
-    e, datos, estado = t.entrada, t.datos, t.estado
-    orden = e.boton_id or _norm(e.texto)
-    if e.tipo in ("image", "document"):
-        t.texto(T_DOC_OCUPADO, kind="pregunta")
-        return
-    if (_rol(t.user) != "owner" and e.tipo == "text" and not e.boton_id
-            and _emergencia_en_palabras(e.texto)):
-        # «huele a gas» a media pregunta de categoría no puede recibir
-        # «elige el tipo de la lista»: se deja el archivo y se reporta.
-        _descartar_fotos(datos)
-        t.guardar(MENU, {})
-        _iniciar_reporte(t)
-        return
-    if estado == D_QUE:
-        if orden in (B_D_GUARDAR[0], "guardar", "guardar documento", "1"):
-            _documento_elegir_casa(t, datos)
-        elif (orden in (B_D_REPORTAR[0], "reportar", "reportar problema", "2")
-              and datos.get("foto") and _rol(t.user) != "owner"):
-            _documento_a_reporte(t, datos)
-        else:
-            _preguntar_que_hago(t, datos, "Elige una opción, o escribe CANCELAR.")
-    elif estado == D_CASA:
-        candidatas = {f"d_casa_{p.id}": p for p in _casas_candidatas(t)}
-        prop = candidatas.get(e.boton_id or "")
-        if prop is None:
-            _pedir_casa(t, datos, list(candidatas.values()),
-                        "Elige la casa de la lista, o escribe CANCELAR.")
-            return
-        datos["property_id"] = prop.id
-        t.guardar(D_CATEGORIA, datos)
-        _pedir_categoria(t)
-    elif estado == D_CATEGORIA:
-        clave = _categoria_elegida(e)
-        if clave is None:
-            _pedir_categoria(t, "Elige el tipo de la lista, o escribe CANCELAR.")
-            return
-        datos["categoria"] = clave
-        t.guardar(D_CONFIRMAR, datos)
-        _pedir_confirmacion(t, datos)
-    elif estado == D_CONFIRMAR:
-        if orden == B_D_CONFIRMAR[0] or orden in PALABRAS_SI or orden == "guardar":
-            _documento_guardar(t, datos)
-        else:
-            _pedir_confirmacion(t, datos, "Toca «Guardar», o escribe CANCELAR.")
-
-
-def _documento_a_reporte(t: Turno, datos: dict) -> None:
-    """La foto era un problema de la casa: se lleva al reporte como antes.
-
-    Se re-presenta la entrada como la foto original (mismo `media_id`, mismo
-    pie) para que el reporte arranque exactamente igual que si la foto hubiera
-    llegado sin pregunta de por medio: un solo camino, no dos.
+    Solo para inquilinos: son los únicos que mandan fotos (de un reporte). Se
+    muestra una vez por vínculo y queda anotado cuándo
+    (`whatsapp_links.privacy_notice_shown_at`); quien se vincula de nuevo lo
+    vuelve a ver en la confirmación, porque es otro teléfono.
     """
-    e = t.entrada
-    _descartar_fotos(datos)
-    t.guardar(MENU, {})
-    e.tipo, e.media_id, e.texto, e.boton_id = "image", datos.get("media_id"), datos.get("pie") or "", None
-    _iniciar_reporte(t)
+    if _rol(t.user) != "tenant" or t.vinculo is None:
+        return
+    if getattr(t.vinculo, "privacy_notice_shown_at", None) is None:
+        t.aviso_privacidad = True
 
 
-def _casas_candidatas(t: Turno) -> List[Property]:
-    """Casas del propietario con un arrendamiento activo, por `scoping`.
+def _enviar_aviso_pendiente(t: Turno) -> None:
+    """Manda el aviso como mensaje propio, si quedó pendiente (emergencias)."""
+    if not t.aviso_privacidad:
+        return
+    t.aviso_privacidad = False
+    fila = cliente.enviar_texto(t.db, t.entrada.telefono, T_AVISO_PRIVACIDAD,
+                                user_id=getattr(t.user, "id", None), kind="aviso_privacidad")
+    # B4: se anota como mostrado solo si salió.
+    if cliente.fue_enviado(fila):
+        vinculo.marcar_aviso_privacidad(t.db, t.vinculo)
 
-    Solo esas: el expediente se comparte con un inquilino, y por WhatsApp no
-    hay forma de ver a quién le llega. Para una casa vacía está la web.
+
+def url_publica_base() -> str:
+    """`PUBLIC_BASE_URL` sin la barra final, o "" si no hay una utilizable.
+
+    Solo se acepta http(s): es lo que se le escribe a una persona para que lo
+    toque, y cualquier otra cosa sería un enlace roto o algo peor.
     """
-    from ..scoping import owned_properties
-
-    con_inquilino = {pid for (pid,) in scoped_leases(t.db, t.user)
-                     .filter(Lease.status == LeaseStatusEnum.active)
-                     .with_entities(Lease.property_id).all()}
-    if not con_inquilino:
-        return []
-    return (owned_properties(t.db, t.user)
-            .filter(Property.id.in_(con_inquilino))
-            .order_by(Property.title, Property.id).all())
+    base = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
+    return base if re.match(r"^https?://[^\s/]+", base) else ""
 
 
-def _titulo_fila(texto: str) -> str:
-    texto = (texto or "").strip() or "Casa"
-    return texto if len(texto) <= cliente.MAX_TITULO_FILA else texto[:cliente.MAX_TITULO_FILA - 1] + "…"
+def _donde_documentos(t: Turno) -> str:
+    """Cómo subir un documento, como frase: con la URL completa si la
+    plataforma tiene dirección pública configurada; si no, la ruta en palabras."""
+    rol = "owner" if _rol(t.user) == "owner" else "tenant"
+    base = url_publica_base()
+    if base:
+        return "súbelo en " + base + RUTA_DOCUMENTOS[rol]
+    return "entra a la plataforma → Documentos y súbelo ahí."
 
 
-def _documento_elegir_casa(t: Turno, datos: dict) -> None:
-    if _rol(t.user) != "owner":
-        lease = _arrendamiento(t)
-        if lease is None:
-            _descartar_fotos(datos)
-            t.guardar(MENU, {})
-            t.texto(T_SIN_ARRENDAMIENTO, kind="sin_arrendamiento")
-            return
-        datos["property_id"] = lease.property_id
-        t.guardar(D_CATEGORIA, datos)
-        _pedir_categoria(t)
-        return
-    casas = _casas_candidatas(t)
-    if not casas:
-        _descartar_fotos(datos)
-        t.guardar(MENU, {})
-        _menu(t, "Ninguna de tus casas tiene un inquilino con arrendamiento activo. Para "
-                 "guardar el archivo en el expediente de una casa, súbelo desde «Documentos» "
-                 "en la plataforma.")
-        return
-    if len(casas) > MAX_CASAS_LISTA:
-        _descartar_fotos(datos)
-        t.guardar(MENU, {})
-        _menu(t, f"Tienes más de {MAX_CASAS_LISTA} casas con inquilino y por aquí solo puedo "
-                 "mostrarte diez. Súbelo desde «Documentos» en la plataforma, donde eliges "
-                 "la casa.")
-        return
-    if len(casas) == 1:
-        datos["property_id"] = casas[0].id
-        t.guardar(D_CATEGORIA, datos)
-        _pedir_categoria(t, f"Lo guardo en {casas[0].title}.")
-        return
-    t.guardar(D_CASA, datos)
-    _pedir_casa(t, datos, casas)
-
-
-def _pedir_casa(t: Turno, datos: dict, casas: List[Property],
-                encabezado: Optional[str] = None) -> None:
-    if not casas:
-        _descartar_fotos(datos)
-        t.guardar(MENU, {})
-        _menu(t, "Ya no encuentro una casa tuya con inquilino activo. No guardé nada.")
-        return
-    texto = "¿En qué casa lo guardo?"
-    if encabezado:
-        texto = f"{encabezado}\n\n{texto}"
-    t.lista(texto, "Elegir casa",
-            [(f"d_casa_{p.id}", _titulo_fila(p.title)) for p in casas[:MAX_CASAS_LISTA]],
-            kind="pregunta")
-
-
-def _pedir_categoria(t: Turno, encabezado: Optional[str] = None) -> None:
-    from .. import documentos_servicio as servicio
-
-    texto = "¿Qué tipo de documento es?"
-    if encabezado:
-        texto = f"{encabezado}\n\n{texto}"
-    t.lista(texto, "Elegir tipo",
-            [(f"d_cat_{clave}", nombre) for clave, nombre in servicio.CATEGORIAS.items()],
-            kind="pregunta")
-
-
-def _categoria_elegida(e: Entrada) -> Optional[str]:
-    """La categoría tocada en la lista o, por cortesía, escrita a mano."""
-    from .. import documentos_servicio as servicio
-
-    if e.boton_id and e.boton_id.startswith("d_cat_"):
-        clave = e.boton_id[len("d_cat_"):]
-        return clave if clave in servicio.CATEGORIAS else None
-    escrito = _norm(e.texto)
-    for clave, nombre in servicio.CATEGORIAS.items():
-        if escrito in (clave, _norm(nombre)):
-            return clave
-    return None
-
-
-def _pedir_confirmacion(t: Turno, datos: dict, encabezado: Optional[str] = None) -> None:
-    from .. import documentos_servicio as servicio
-
-    prop = t.db.get(Property, datos.get("property_id"))
-    que = "la foto" if datos.get("foto") else f"«{datos.get('nombre')}»"
-    texto = (f"Voy a guardar {que} como «{servicio.etiqueta_categoria(datos.get('categoria'))}» "
-             f"en los documentos de {prop.title if prop else 'la casa'}. Lo verán tú y "
-             f"{'tu inquilino' if _rol(t.user) == 'owner' else 'tu propietario'}. ¿Lo guardo?")
-    if encabezado:
-        texto = f"{encabezado}\n\n{texto}"
-    t.botones(texto, [B_D_CONFIRMAR, B_CANCELAR], kind="confirmar")
-
-
-def _casa_para_guardar(t: Turno, datos: dict) -> Optional[Property]:
-    """Vuelve a comprobar la casa al guardar: entre la lista y el «Guardar»
-    pudo terminar el arrendamiento o cambiar la casa de dueño."""
-    pid = datos.get("property_id")
+def _documento_no_se_recibe(t: Turno, en_reporte: bool = False) -> None:
+    """Un documento por WhatsApp: no se descarga, no se guarda, se dice dónde."""
+    otra = "tu inquilino" if _rol(t.user) == "owner" else "tu propietario"
+    texto = T_DOC_NO_SE_RECIBE.format(otra=otra, donde=_donde_documentos(t))
+    t.fila.status = "documento_rechazado"
     if _rol(t.user) == "owner":
-        return next((p for p in _casas_candidatas(t) if p.id == pid), None)
-    lease = _arrendamiento(t)
-    if lease is None or lease.property_id != pid:
-        return None
-    return t.db.get(Property, lease.property_id)
+        t.botones(texto, MENU_PROPIETARIO, kind="documento_rechazado")
+    elif en_reporte:
+        t.texto(texto + "\n\n" + T_DOC_EN_REPORTE, kind="documento_rechazado")
+    else:
+        t.botones(texto, MENU_INQUILINO, kind="documento_rechazado")
 
 
-def _documento_guardar(t: Turno, datos: dict) -> None:
-    from fastapi import HTTPException
+def _foto_fuera_de_reporte(t: Turno) -> None:
+    """Una foto del inquilino sin reporte en curso: no se guarda (D-037).
 
-    from .. import documentos_servicio as servicio
-
-    prop = _casa_para_guardar(t, datos)
-    if prop is None:
-        _descartar_fotos(datos)
-        t.guardar(MENU, {})
-        _menu(t, "Ya no puedo guardar documentos en esa casa. No guardé nada.")
-        return
-    ruta = os.path.join(_carpeta_espera(), os.path.basename(str(datos.get("archivo") or "")))
-    if not datos.get("archivo") or not os.path.exists(ruta):
-        t.guardar(MENU, {})
-        _menu(t, "Ya no tengo el archivo. ¿Me lo mandas otra vez?")
-        return
-    with open(ruta, "rb") as fh:
-        contenido = fh.read()
-    try:
-        doc = servicio.guardar(t.db, user=t.user, prop=prop, categoria=datos.get("categoria"),
-                               datos=contenido, nombre=datos.get("nombre"), source="whatsapp")
-    except HTTPException as exc:
-        _descartar_fotos(datos)
-        t.guardar(MENU, {})
-        _menu(t, f"No pude guardarlo: {exc.detail}")
-        return
-    _descartar_fotos(datos)
-    t.fila.object_type, t.fila.object_id = "shared_document", doc.id
+    Se ofrece «Reportar problema» (el primer botón del menú): si era un
+    problema de la casa, la persona la vuelve a mandar dentro del reporte, ya
+    con el aviso de privacidad a la vista.
+    """
+    t.fila.status = "foto_rechazada"
     t.guardar(MENU, {})
-    otra = "Tu inquilino" if _rol(t.user) == "owner" else "Tu propietario"
-    _menu(t, f"Listo, guardé «{doc.file_name}» ({servicio.etiqueta_categoria(doc.category)}) en "
-             f"los documentos de {prop.title}. {otra} ya puede verlo en la plataforma.")
+    t.botones(T_FOTO_FUERA.format(donde=_donde_documentos(t)), MENU_INQUILINO,
+              kind="foto_rechazada")
