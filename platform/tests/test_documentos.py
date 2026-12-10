@@ -408,18 +408,23 @@ with TestClient(app) as c:
     r = subir_inq(cta, buf.getvalue(), "plano.png", "image/png")
     check("PNG aceptado", ultimo_doc().content_type == "image/png")
 
-    print("\n== 5. Tope por casa ==")
-    tope_real = servicio.MAX_POR_CASA
-    d = SessionLocal(); activos = servicio.activos_de_casa(d, PA1); d.close()
-    servicio.MAX_POR_CASA = activos + 1
-    subir_owner(coa, PA1, PDF, "el-ultimo.pdf")
+    print("\n== 5. Tope por expediente (contrato) ==")
+    tope_real = servicio.MAX_POR_EXPEDIENTE
+    d = SessionLocal()
+    activos = servicio.activos_en_expediente(d, PA1, LA)
+    privados_pa1 = servicio.activos_en_expediente(d, PA1, None); d.close()
+    servicio.MAX_POR_EXPEDIENTE = activos + 1
+    check("(preparación) lo privado de la casa está por debajo del tope", privados_pa1 < activos + 1)
+    subir_owner(coa, PA1, PDF, "el-ultimo.pdf", destino=LA)
     antes = n_docs()
-    r = subir_owner(coa, PA1, PDF, "uno-de-mas.pdf")
+    r = subir_owner(coa, PA1, PDF, "uno-de-mas.pdf", destino=LA)
     check("pasado el tope se rechaza con mensaje", "ya tiene" in r.text and n_docs() == antes)
     r = subir_inq(cta, PDF, "uno-de-mas.pdf")
-    check("también para el inquilino", n_docs() == antes)
-    check("el tope es por casa: otra casa sí admite", subir_owner(coa, PA2, PDF, "otra-casa.pdf") is not None
-          and ultimo_doc().property_id == PA2)
+    check("también para el inquilino de ese contrato", n_docs() == antes
+          and "Tu expediente ya tiene" in r.text)
+    r = subir_owner(coa, PA1, PDF, "privado-cabe.pdf", destino="privado")
+    check("lo privado de la MISMA casa tiene su propio tope: sí admite",
+          n_docs() == antes + 1 and ultimo_doc().file_name == "privado-cabe.pdf")
     ultimo_pa1 = None
     d = SessionLocal()
     ultimo_pa1 = (d.query(SharedDocument).filter(SharedDocument.property_id == PA1,
@@ -427,7 +432,7 @@ with TestClient(app) as c:
     retirar(coa, "/owner/documentos", ultimo_pa1, "sobraba")
     r = subir_owner(coa, PA1, PDF, "ya-cabe.pdf")
     check("retirar uno libera lugar", ultimo_doc().file_name == "ya-cabe.pdf")
-    servicio.MAX_POR_CASA = tope_real
+    servicio.MAX_POR_EXPEDIENTE = tope_real
 
     print("\n== 6. Retirar ==")
     r = retirar(cta, "/inquilino/documentos", doc_oa.id, "no me gusta")
@@ -1008,16 +1013,16 @@ with TestClient(app) as c:
     check("run_all pasa PYTHONIOENCODING=utf-8 y escribe con errors=replace",
           '"PYTHONIOENCODING": "utf-8"' in ejecutor and 'reconfigure(errors="replace")' in ejecutor)
 
-    print("\n== 18. QA B1: el tope por casa aguanta subidas simultáneas ==")
+    print("\n== 18. QA B1: el tope («Solo para mí» de la casa) aguanta subidas simultáneas ==")
     import threading
     def activos(pid):
-        d = SessionLocal(); n = servicio.activos_de_casa(d, pid); d.close(); return n
+        d = SessionLocal(); n = servicio.activos_en_expediente(d, pid, None); d.close(); return n
     def archivos(pid):
         carpeta = os.path.join(os.environ["UPLOAD_DIR"], "expedientes", str(pid))
         return len(os.listdir(carpeta)) if os.path.isdir(carpeta) else 0
-    tope_real, conteo_real = servicio.MAX_POR_CASA, servicio.activos_de_casa
-    servicio.MAX_POR_CASA = activos(PA2)
-    servicio.activos_de_casa = lambda db, pid: 0     # la carrera: el aviso temprano no ve a nadie
+    tope_real, conteo_real = servicio.MAX_POR_EXPEDIENTE, servicio.activos_en_expediente
+    servicio.MAX_POR_EXPEDIENTE = activos(PA2)
+    servicio.activos_en_expediente = lambda db, pid, lid: 0   # la carrera: el aviso temprano no ve a nadie
     antes, antes_arch = n_docs(), archivos(PA2)
     d = SessionLocal()
     try:
@@ -1029,8 +1034,8 @@ with TestClient(app) as c:
     d.close()
     check("pasado el aviso temprano, el segundo conteo rechaza", rechazado and n_docs() == antes)
     check("y no deja bytes huérfanos en disco", archivos(PA2) == antes_arch)
-    servicio.activos_de_casa = conteo_real
-    servicio.MAX_POR_CASA = activos(PA2) + 3
+    servicio.activos_en_expediente = conteo_real
+    servicio.MAX_POR_EXPEDIENTE = activos(PA2) + 3
     resultados = []
     def subir_en_hilo(i):
         d = SessionLocal()
@@ -1046,9 +1051,9 @@ with TestClient(app) as c:
     for h in hilos: h.start()
     for h in hilos: h.join()
     check("8 subidas simultáneas con 3 lugares: nunca se pasa del tope",
-          activos(PA2) == servicio.MAX_POR_CASA and resultados.count("ok") == 3,
-          f"({activos(PA2)} activos, tope {servicio.MAX_POR_CASA}, {resultados})")
-    servicio.MAX_POR_CASA = tope_real
+          activos(PA2) == servicio.MAX_POR_EXPEDIENTE and resultados.count("ok") == 3,
+          f"({activos(PA2)} activos, tope {servicio.MAX_POR_EXPEDIENTE}, {resultados})")
+    servicio.MAX_POR_EXPEDIENTE = tope_real
 
     print("\n== 19. QA B2: un botón del menú a media conversación limpia lo apartado ==")
     for boton in ("t_tickets", "t_mensaje"):
@@ -1431,6 +1436,99 @@ with TestClient(app) as c:
           doc13(DC).withdrawn_reason == "conservación vencida (D-037)" and not en_disco13(DC))
     check("purga: el privado del propietario en la misma casa sigue intacto",
           doc13(DP).withdrawn_at is None and en_disco13(DP))
+
+    print("\n== 25. Tope por expediente (CEO, 2026-12-09) ==")
+    import threading as _th25
+    tope_real = servicio.MAX_POR_EXPEDIENTE
+    d = SessionLocal()
+    cuenta25 = d.get(User, OD).account_id
+    def u25(n, e):
+        u = User(name=n, email=e, password_hash=hash_password("Pass123456!"), role=RoleEnum.tenant,
+                 account_id=cuenta25)
+        d.add(u); d.commit(); return u.id
+    T1, T2, T3 = u25("Uno Topes", "t1top@example.com"), u25("Dos Topes", "t2top@example.com"), \
+        u25("Tres Viejo", "t3top@example.com")
+    casa25 = Property(owner_id=OD, account_id=cuenta25, title="Casa Topes"); d.add(casa25); d.commit()
+    CASA = casa25.id
+    l_old = Lease(property_id=CASA, tenant_id=T3, status=LeaseStatusEnum.ended, end_date=_d(2024, 1, 1))
+    d.add(l_old); d.commit()
+    l1 = Lease(property_id=CASA, tenant_id=T1, status=LeaseStatusEnum.active)
+    l2 = Lease(property_id=CASA, tenant_id=T2, status=LeaseStatusEnum.active)
+    d.add_all([l1, l2]); d.commit()
+    L_OLD, L1_, L2_ = l_old.id, l1.id, l2.id
+    # Lo ajeno, lleno: 3 del inquilino anterior (filas de antes, ya clasificadas).
+    for i in range(3):
+        d.add(SharedDocument(property_id=CASA, account_id=cuenta25, category="otro",
+                             file_name=f"viejo-{i}.pdf", uploaded_by_user_id=T3, source="web",
+                             lease_id=L_OLD, scope="contrato",
+                             created_at=datetime(2023, 1, 1), stored_path=None))
+    d.commit(); d.close()
+    def g(uid, nombre, lease_id=None):
+        d = SessionLocal()
+        try:
+            servicio.guardar(d, user=d.get(User, uid), prop=d.get(Property, CASA), categoria="otro",
+                             datos=PDF, nombre=nombre, lease=d.get(Lease, lease_id) if lease_id else None)
+            return "ok"
+        except _HTTPExc as exc:
+            return f"{exc.status_code}:{exc.detail}"
+        finally:
+            d.close()
+    def cuenta_exp(lid):
+        d = SessionLocal(); n = servicio.activos_en_expediente(d, CASA, lid); d.close(); return n
+    servicio.MAX_POR_EXPEDIENTE = 3
+    privados = [g(OD, f"priv-{i}.pdf") for i in range(3)]
+    check("tope bajo (3): lo privado de la casa se llena con 3", privados == ["ok"] * 3)
+    r_priv = g(OD, "priv-de-mas.pdf")
+    check("privado: el 4.º se rechaza con su propio mensaje «Solo para mí»",
+          r_priv.startswith("400:") and "Solo para mí" in r_priv)
+    # Escenario de QA (M1): el inquilino sube hasta el rechazo. Con el tope por
+    # casa lo habrían rechazado de inmediato (ya hay 6 ajenos) y, contando
+    # cuántos le caben, deducía cuántos no ve. Ahora le caben exactamente 3,
+    # los mismos que en una casa vacía.
+    res1 = [g(T1, f"t1-{i}.pdf") for i in range(5)]
+    check("M1: con 6 documentos ajenos en la casa, al inquilino le caben exactamente 3",
+          res1[:3] == ["ok"] * 3 and all(x != "ok" for x in res1[3:]), f"({res1})")
+    check("M1: el rechazo no menciona la casa ni otros conteos (solo SU expediente)",
+          res1[3] == "400:" + servicio._mensaje_tope("tenant", L1_)
+          and "casa" not in res1[3] and "Tu expediente" in res1[3])
+    res2 = [g(T2, f"t2-{i}.pdf") for i in range(4)]
+    check("dos contratos de la misma casa: el segundo tiene su propio tope (3, aunque el otro esté lleno)",
+          res2[:3] == ["ok"] * 3 and res2[3] != "ok", f"({res2})")
+    check("y los conteos quedan separados",
+          (cuenta_exp(L1_), cuenta_exp(L2_), cuenta_exp(L_OLD), cuenta_exp(None)) == (3, 3, 3, 3))
+    r_own = g(OD, "para-uno.pdf", L1_)
+    check("el propietario tampoco pasa del tope de ese contrato (mensaje del contrato)",
+          r_own.startswith("400:") and "este contrato" in r_own)
+    # Retirados no cuentan (igual que antes) y liberan solo SU expediente.
+    d = SessionLocal()
+    priv0 = d.query(SharedDocument).filter(SharedDocument.file_name == "priv-0.pdf").first()
+    servicio.retirar(d, doc=priv0, user=d.get(User, OD), motivo="sobra"); d.close()
+    check("retirar un privado no le da lugar al inquilino", g(T1, "t1-tras-retiro-priv.pdf") != "ok")
+    check("pero sí a lo privado", g(OD, "priv-nuevo.pdf") == "ok")
+    d = SessionLocal()
+    t10 = d.query(SharedDocument).filter(SharedDocument.file_name == "t1-0.pdf").first()
+    servicio.retirar(d, doc=t10, user=d.get(User, T1), motivo="sobra"); d.close()
+    check("retirar uno de su contrato le libera lugar", g(T1, "t1-tras-retiro.pdf") == "ok")
+    # Carrera en un contrato: el segundo conteo, dentro de la transacción, decide.
+    conteo_real = servicio.activos_en_expediente
+    servicio.activos_en_expediente = lambda db, pid, lid: 0
+    antes = n_docs()
+    r = g(T2, "carrera-contrato.pdf")
+    servicio.activos_en_expediente = conteo_real
+    check("carrera (contrato): pasado el aviso temprano, el conteo en transacción rechaza",
+          r.startswith("400:") and n_docs() == antes)
+    servicio.MAX_POR_EXPEDIENTE = cuenta_exp(L2_) + 3
+    res_h = []
+    def hilo(i):
+        res_h.append(g(T2, f"hilo-c-{i}.pdf"))
+    hs = [_th25.Thread(target=hilo, args=(i,)) for i in range(8)]
+    for h in hs: h.start()
+    for h in hs: h.join()
+    check("carrera (contrato): 8 subidas simultáneas con 3 lugares -> exactamente 3, sin pasar del tope",
+          res_h.count("ok") == 3 and cuenta_exp(L2_) == servicio.MAX_POR_EXPEDIENTE,
+          f"({res_h.count('ok')}, {cuenta_exp(L2_)})")
+    check("y el contrato vecino no se movió", cuenta_exp(L1_) == 3)
+    servicio.MAX_POR_EXPEDIENTE = tope_real
 
     print("\n== 21. Sin red ==")
     check("ninguna llamada a Meta en simulación",

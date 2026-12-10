@@ -169,3 +169,36 @@ Ningún hallazgo Alto. Uno Medio (el tope por casa deja al inquilino contar los 
 - **GO** para presentar D-038 al CEO en simulación. A1 y A2 están cerrados y verificados con pruebas propias.
 - **NO-GO** para datos reales hasta que se resuelvan M1 (decisión del tope) y D-016.
 - No se propone ningún deploy ni push.
+
+---
+
+## Verificación M1 2026-12-09
+
+**Qué se revisó:**
+- Decisión del CEO: «Ajuste 2026-12-09» en `DECISION_LOG.md`. Son 100 documentos por contrato y otros 100 «Solo para mí» por casa.
+- `git diff` de `platform/app/documentos_servicio.py`, `platform/tests/test_documentos.py`, `MODULO_DOCUMENTOS.md`, `PENDIENTES.md` y el reporte de Desarrollo.
+- Sonda nueva (sonda 3, 17/17), con base desechable. **`platform.db` no se abrió** y `git status platform/data` está limpio.
+
+**Resultados**
+
+| Punto | Resultado | Evidencia |
+|---|---|---|
+| El inquilino ya no deduce lo ajeno por el tope | **PASS** | Hay dos casas con el tope en 3. Una tiene 11 documentos ajenos (contrato anterior, otro cuarto, privados y filas sin alcance) y la otra está vacía. En las dos, el inquilino sube exactamente 3 y el 4.º se rechaza. Repetí la sonda 1 con el tope en 14: Beto ve 14 de 14, así que deduce 0 ocultos. El oráculo de M1 ya no existe. |
+| ...ni por el mensaje | **PASS** | El texto del rechazo es **idéntico** en la casa llena y en la vacía: «Tu expediente ya tiene 3 documentos. Retira alguno de los que subiste, o pide a tu propietario que retire alguno.» Da un número, pero es el de su propio expediente, que él ve entero. No filtra nada. |
+| Topes independientes | **PASS** | El contrato de Ciro lleno no afecta al de Beto, y viceversa. Lo privado lleno no afecta a los contratos. Retirar un privado no le da lugar al inquilino, pero sí a lo privado. Los conteos por contrato quedan en 3/3/3. |
+| El propietario y el inquilino comparten el tope del contrato | **PASS** | El propietario no puede subir a un contrato lleno. Es correcto: es el mismo expediente y el inquilino lo ve todo. |
+| Filas sin alcance (NULL) cuentan como privadas | **PASS** | Con 3 privados y 2 NULL y el tope en 3, lo privado está lleno, con el mensaje «Solo para mí». Nunca cuentan contra un inquilino (`documentos_servicio.py:100-117`). |
+| Carrera concurrente | **PASS** | Anulé el aviso temprano y lancé 10 hilos reales sobre SQLite: un contrato vacío quedó con 3 documentos exactos, y lo privado también con 3 exactos. No quedaron bytes huérfanos de los rechazados. |
+| Compatibilidad de variables | **PASS** | Solo con `SHARED_DOCS_MAX_PER_PROPERTY=3`, el tope es 3. Sin ninguna variable, es 100. Si están las dos, gana `SHARED_DOCS_MAX_PER_EXPEDIENTE`. Si la nueva está vacía, se usa la vieja. Las dos únicas referencias a los nombres viejos (`activos_de_casa`, `MAX_POR_CASA`) estaban en mi sonda, no en `platform/`. |
+| Regresión | **PASS** | Sonda 1: 43/44. El único fallo es mi check «el mensaje no da número», que quedó obsoleto a propósito por el texto nuevo. Sonda 2: 30/30. |
+| Suite completa | **PASS** | **1425 pasaron, 0 fallaron, en 19 suites**, con y sin `PYTHONIOENCODING=utf-8`. `test_documentos.py` pasa de 264 a 282. |
+
+**Hallazgos nuevos**
+- **I3 — Informativo (ya existía).** Un valor no numérico en `SHARED_DOCS_MAX_PER_EXPEDIENTE` o en `SHARED_DOCS_MAX_PER_PROPERTY` hace fallar la importación con `ValueError`, y la app no arranca (`documentos_servicio.py:79-80`). Con la variable vieja ya pasaba lo mismo. Falla de forma ruidosa y al arrancar, así que no lo considero un defecto. Se anota por si Infra configura el valor.
+
+**Veredicto M1:**
+- **M1 queda CERRADO.**
+- Lo demás del reporte sigue igual:
+  - **GO** para presentar D-038 al CEO en simulación.
+  - **NO-GO** para datos reales mientras falte el visto bueno de Legal (D-016).
+  - B1, B2, B3, I1 e I2 siguen abiertos. Ninguno bloquea la vista previa.

@@ -7,7 +7,7 @@
 ## 1. Status summary (3 lines max)
 Overall: **On track. D-038 construido y probado en simulación. Falta la revisión de QA y el visto bueno del CEO a la pantalla.**
 Cierra A1 y A2 de QA: un inquilino ve solo los documentos de su contrato activo. El inquilino nuevo ya no ve la INE del anterior, ni dos inquilinos de la misma casa se ven entre sí.
-Suite: **1411 pasaron, 0 fallaron, en 19 suites**, igual con y sin `PYTHONIOENCODING=utf-8` (antes 1337; test_documentos pasa de 197 a 268 y test_tenant de 74 a 77).
+Suite: **1425 pasaron, 0 fallaron, en 19 suites**, igual con y sin `PYTHONIOENCODING=utf-8` (antes 1337; test_documentos pasa de 197 a 282 y test_tenant de 74 a 77).
 
 ## 2. Completed since last report
 
@@ -74,7 +74,12 @@ Suite: **1411 pasaron, 0 fallaron, en 19 suites**, igual con y sin `PYTHONIOENCO
 - **Correcciones tras la revisión de QA del 2026-12-08** (`docs/reports/qa/2026-12-08-d038-expediente-por-contrato.md`):
   - **B1:** un `destino` que parece número pero no es un id posible («²», «١», más de 9 dígitos) ya no da 500. Responde el mismo 404 que un contrato inexistente y no guarda nada. Hay 4 pruebas nuevas en `test_documentos`.
   - **I1:** el comentario de `notificaciones.notificar_documento` ahora describe la regla de avisos de D-038.
-  - M1 (el tope), B2 y B3 no se tocaron, a la espera del CEO.
+  - B2 y B3 no se tocaron.
+- **M1, tope por contrato (decisión del CEO, 2026-12-09):** 100 documentos activos por contrato y otros 100 «Solo para mí» por casa, aparte. Lo de un contrato no cuenta para otro ni para lo privado, y al revés.
+  - Los retirados siguen sin contar.
+  - Se mantiene la protección contra subidas simultáneas, con el segundo conteo dentro de la transacción, ahora por expediente.
+  - El mensaje al inquilino solo habla de *su* expediente.
+  - Pruebas: el escenario de QA con un tope de 3 (con 6 documentos ajenos en la casa, al inquilino le caben exactamente 3), dos contratos de la misma casa con topes independientes, lo privado con su propio tope, cómo libera lugar un documento retirado, y carreras por contrato y por lo privado.
 - La primera pasada crea la tabla, la columna y los índices. La segunda pasada, tras la corrección de abajo: «(sin cambios)», **ensayo en verde**.
 - **Corrección del ensayo (pedida por la coordinación):** el conteo en seco de `conservacion.al_arrancar` escribe la fila `conservacion.conteo` en `audit_log` solo si los números cambiaron respecto al último conteo registrado; en el log del proceso sale en cada arranque. La verificación de idempotencia de `--simular` no se tocó. Pruebas en `test_tenant.py`: arranques seguidos con el mismo estado no escriben fila; si cambia el conteo, escribe una; y no la repite.
 
@@ -96,11 +101,7 @@ Suite: **1411 pasaron, 0 fallaron, en 19 suites**, igual con y sin `PYTHONIOENCO
 - **Visto bueno a la pantalla del propietario.**
   - Ahora hay que elegir la casa antes de subir.
   - El campo «¿Para quién es?» es obligatorio y empieza vacío, para que nadie lo deje en la opción equivocada.
-- **Tope de 100 documentos por casa [CEO].** Sigue contando por casa, incluidos los de inquilinos anteriores y los privados.
-  - Si se llena, el inquilino ve «el expediente de la casa llegó a su límite, avísale a tu propietario», sin el número, porque parte de esos documentos no los ve.
-  - Opción A, la actual: por casa. Es simple, pero con años de inquilinos puede llenarse con documentos que el inquilino actual no ve ni puede retirar.
-  - Opción B: por contrato para lo compartido y por casa para lo privado. Ningún inquilino queda bloqueado por documentos ajenos; cambia el sentido del valor que ya aprobó.
-  - Recomendación de Desarrollo: **B**. No lo cambié sin su decisión.
+- ~~Tope de 100 documentos por casa~~: **decidido el 2026-12-09, por contrato** (ver sección 2).
 - **Supuestos que tomé (confirmar o corregir):**
   1. Con varios contratos activos en una casa, «Para el inquilino actual» ofrece una opción por inquilino.
   2. En la migración, un documento del propietario en una casa donde hubo un contrato anterior terminado **sin** fecha real de término queda **privado**, porque no se puede probar que no estaba activo al subir.
@@ -113,7 +114,7 @@ Suite: **1411 pasaron, 0 fallaron, en 19 suites**, igual con y sin `PYTHONIOENCO
 - QA:
   - Revisar D-038 y correr la suite con y sin UTF-8.
   - Probar en simulación el cambio de inquilino: terminar a uno y dar de alta a otro en la misma casa.
-- Desarrollo: lo que decida el CEO sobre el tope.
+- Desarrollo: nada pendiente de D-038.
 
 ## 7. Budget/cost impact (if any)
 - Ninguno.

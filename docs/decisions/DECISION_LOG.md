@@ -555,6 +555,11 @@ de la bitácora podría adelantar el borrado de un archivo que no se recupera, y
 confirma el abogado; conservar es lo reversible. Si un día se quiere purgarlos, el propietario
 captura la fecha a mano.
 
+**Ajuste 2026-12-09 (CEO):** el tope de 100 documentos cuenta **por contrato**, no por casa. Lo
+privado del propietario tiene su propio tope por casa. *Por qué:* con un tope por casa, un
+inquilino podía deducir cuántos documentos no ve subiendo hasta el rechazo (hallazgo M1 de QA,
+2026-12-08), y uno nuevo podía quedarse sin espacio por documentos de inquilinos anteriores.
+
 ---
 
 ## D-017 · Pospuesta — SUPERADA por la orden del 2026-10-14

@@ -35,7 +35,8 @@ cruce las dos tablas.
 - La casa sale del servidor: del arrendamiento activo del inquilino, o de una
   propiedad del propietario validada por `scoping`. Nunca de un campo libre.
 - PDF, JPG y PNG por bytes; nada de XML aquí (en el área fiscal sí).
-- 5 MB por archivo y 100 documentos activos por casa.
+- 5 MB por archivo. Tope de 100 documentos activos por contrato y otros 100
+  «Solo para mí» por casa (CEO, 2026-12-09); cada expediente cuenta aparte.
 - Retirar no borra la fila: queda quién, cuándo y por qué. Los bytes sí se
   borran, igual que con los comprobantes.
 - Cada alta avisa a la otra parte: en la bandeja de la plataforma y, si tiene
@@ -70,8 +71,13 @@ CATEGORIAS = {
     "otro": "Otro",
 }
 
-#: Documentos activos por casa [CEO].
-MAX_POR_CASA = int(os.environ.get("SHARED_DOCS_MAX_PER_PROPERTY", "100"))
+#: Documentos activos por expediente (D-038, ajuste del CEO 2026-12-09): 100
+#: por CONTRATO, y 100 «Solo para mí» por casa, aparte. Lo de un contrato no
+#: cuenta para otro ni para lo privado, y al revés. Los retirados no cuentan
+#: (igual que antes). Se puede cambiar con `SHARED_DOCS_MAX_PER_EXPEDIENTE`;
+#: `SHARED_DOCS_MAX_PER_PROPERTY` se respeta como nombre anterior.
+MAX_POR_EXPEDIENTE = int(os.environ.get("SHARED_DOCS_MAX_PER_EXPEDIENTE")
+                         or os.environ.get("SHARED_DOCS_MAX_PER_PROPERTY") or "100")
 
 FUENTES = ("web", "whatsapp")
 
@@ -91,21 +97,36 @@ def _ahora() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
-def activos_de_casa(db, property_id: int) -> int:
-    return (db.query(SharedDocument)
-            .filter(SharedDocument.property_id == property_id,
-                    SharedDocument.withdrawn_at.is_(None))
-            .count())
+def _consulta_expediente(db, property_id: int, lease_id: Optional[int]):
+    """Documentos activos (no retirados) de UN expediente.
+
+    - Con `lease_id`: los del contrato (`scope = contrato`, ese `lease_id`,
+      esa casa). Nada de otro contrato ni de lo privado.
+    - Sin `lease_id`: los «Solo para mí» de la casa. Una fila aún sin
+      clasificar (`scope` NULL) se trata como privada, igual que en el
+      alcance: nunca cuenta contra el tope de un inquilino.
+    """
+    from sqlalchemy import or_
+
+    q = db.query(SharedDocument).filter(SharedDocument.property_id == property_id,
+                                        SharedDocument.withdrawn_at.is_(None))
+    if lease_id is not None:
+        return q.filter(SharedDocument.scope == ALCANCE_CONTRATO,
+                        SharedDocument.lease_id == lease_id)
+    return q.filter(or_(SharedDocument.scope.is_(None),
+                        SharedDocument.scope != ALCANCE_CONTRATO))
 
 
-def activos_de_casa_en_transaccion(db, property_id: int) -> int:
+def activos_en_expediente(db, property_id: int, lease_id: Optional[int]) -> int:
+    """Aviso temprano del tope (antes de escribir bytes)."""
+    return _consulta_expediente(db, property_id, lease_id).count()
+
+
+def activos_en_expediente_en_transaccion(db, property_id: int, lease_id: Optional[int]) -> int:
     """El mismo conteo, con nombre propio: es el que decide de verdad (ver
     `guardar`). Separado para que una prueba pueda simular la carrera
     saltándose solo el aviso temprano."""
-    return (db.query(SharedDocument)
-            .filter(SharedDocument.property_id == property_id,
-                    SharedDocument.withdrawn_at.is_(None))
-            .count())
+    return _consulta_expediente(db, property_id, lease_id).count()
 
 
 def arrendamientos_activos(db, property_id: int) -> List[Lease]:
@@ -180,8 +201,9 @@ def guardar(db, *, user: User, prop: Property, categoria: str, datos: bytes,
                     "elige otra vez para quién es el documento."))
     alcance = ALCANCE_CONTRATO if lease is not None else ALCANCE_PRIVADO
 
-    if activos_de_casa(db, prop.id) >= MAX_POR_CASA:
-        raise HTTPException(status_code=400, detail=_mensaje_tope(rol))
+    lease_id = lease.id if lease is not None else None
+    if activos_en_expediente(db, prop.id, lease_id) >= MAX_POR_EXPEDIENTE:
+        raise HTTPException(status_code=400, detail=_mensaje_tope(rol, lease_id))
 
     meta = docstore.guardar_bytes_expediente(datos, prop.id, nombre)
 
@@ -202,11 +224,13 @@ def guardar(db, *, user: User, prop: Property, categoria: str, datos: bytes,
     # (arriba) solo sirve para avisar pronto; con dos subidas simultáneas las
     # dos lo pasan. Aquí no: el INSERT ya tomó el candado de escritura de
     # SQLite, así que otra subida que cuente ahora espera a que esta termine y
-    # ve su fila. Si la suma pasa del tope, esta se deshace entera.
-    if activos_de_casa_en_transaccion(db, prop.id) > MAX_POR_CASA:
+    # ve su fila. Si la suma pasa del tope, esta se deshace entera. Se cuenta
+    # solo ESTE expediente (el contrato, o lo privado de la casa): el candado
+    # es de toda la base, así que la carrera queda cubierta igual.
+    if activos_en_expediente_en_transaccion(db, prop.id, lease_id) > MAX_POR_EXPEDIENTE:
         db.rollback()
         docstore.borrar_bytes(meta["stored_path"])
-        raise HTTPException(status_code=400, detail=_mensaje_tope(rol))
+        raise HTTPException(status_code=400, detail=_mensaje_tope(rol, lease_id))
     db.commit()
     db.refresh(doc)
     audit(db, request, "shared_document.upload", actor=user, object_type="shared_document",
@@ -217,14 +241,17 @@ def guardar(db, *, user: User, prop: Property, categoria: str, datos: bytes,
     return doc
 
 
-def _mensaje_tope(rol: Optional[str]) -> str:
-    """El tope es por casa [CEO]. Al inquilino no se le dice cuántos hay: parte
-    de ellos son de contratos anteriores o privados del propietario, que no
-    ve (D-038), y tampoco puede retirarlos."""
+def _mensaje_tope(rol: Optional[str], lease_id: Optional[int]) -> str:
+    """El tope es por expediente (CEO, 2026-12-09). Al inquilino el número ya
+    no le revela nada: cuenta solo los documentos de su contrato, que ve
+    todos. Lo ajeno (otros contratos, lo privado) nunca entra en su cuenta."""
     if rol == "tenant":
-        return ("No se pudo guardar: el expediente de la casa llegó a su límite. "
-                "Avísale a tu propietario.")
-    return (f"El expediente de esta casa ya tiene {MAX_POR_CASA} documentos. "
+        return (f"Tu expediente ya tiene {MAX_POR_EXPEDIENTE} documentos. Retira alguno "
+                "de los que subiste, o pide a tu propietario que retire alguno.")
+    if lease_id is not None:
+        return (f"El expediente de este contrato ya tiene {MAX_POR_EXPEDIENTE} documentos. "
+                "Retira alguno que ya no haga falta antes de subir otro.")
+    return (f"Tus documentos «Solo para mí» de esta casa ya son {MAX_POR_EXPEDIENTE}. "
             "Retira alguno que ya no haga falta antes de subir otro.")
 
 

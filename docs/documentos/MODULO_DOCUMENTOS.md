@@ -46,8 +46,13 @@ alcance; un documento fiscal nunca aparece en el expediente ni al revés.
 3. **Aislamiento:** cualquier intento de ver, descargar o retirar algo fuera de lo anterior responde
    **404**, idéntico a un documento que no existe.
 4. **Tipos aceptados:** PDF, JPG y PNG, detectados por bytes (se reutiliza `docstore`). [CEO] Word,
-   Excel y ZIP siguen fuera por riesgo de macros. Tope de 5 MB por archivo; [CEO] 100 documentos
-   por casa.
+   Excel y ZIP siguen fuera por riesgo de macros. Tope de 5 MB por archivo. **Tope de documentos (CEO,
+   2026-12-09): 100 activos por contrato, y otros 100 «Solo para mí» por casa.** Cada expediente
+   cuenta aparte: lo de un contrato no cuenta para otro ni para lo privado, y al revés. Los
+   retirados no cuentan. Así un inquilino no puede deducir, subiendo hasta el rechazo, cuántos
+   documentos ajenos hay en la casa (M1 de QA), y uno nuevo no se queda sin lugar por los de
+   inquilinos anteriores. El límite se comprueba también dentro de la transacción, así que
+   subidas simultáneas no lo rebasan. Se cambia con `SHARED_DOCS_MAX_PER_EXPEDIENTE`.
 5. **Siempre se descarga como `attachment`**, nunca se abre dentro de la plataforma (regla de
    `docstore`).
 6. **Nada se borra como registro.** Quien subió un documento puede **retirarlo** con un motivo: deja
